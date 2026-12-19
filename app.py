@@ -360,7 +360,7 @@ async def main():
     global bot
     # Create Pyrogram inside the active asyncio loop to keep its dispatcher
     # bound to the same loop throughout startup and shutdown.
-    bot = Client("universalbot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN)
+    bot = Client("universalbot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN, max_concurrent_transmissions=4)
     bot.add_handler(MessageHandler(start, filters.command("start")))
     bot.add_handler(MessageHandler(help_cmd, filters.command(["ayuda", "help"])))
     bot.add_handler(MessageHandler(cancel_cmd, filters.command("cancelar")))
