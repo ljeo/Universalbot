@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.env
+.session
+*.session
+downloads/
+welcome_media/
+*.log
