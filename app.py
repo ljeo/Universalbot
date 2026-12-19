@@ -26,11 +26,11 @@ locks={}
 welcome=None
 progress_times={}
 progress_lock=threading.Lock()
-URL_RE=re.compile(r"https?://[^\\s<>]+",re.I)
+URL_RE=re.compile(r"https?://[^\s<>]+",re.I)
 
 def clean_name(value):
-    name=Path(unquote(str(value or "archivo")).replace("\\\\","/")).name
-    return (re.sub(r"[^\\w.() -]+","_",name,flags=re.UNICODE).strip(" .")[:180] or "archivo")
+    name=Path(unquote(str(value or "archivo")).replace("\\","/")).name
+    return (re.sub(r"[^\w.() -]+","_",name,flags=re.UNICODE).strip(" .")[:180] or "archivo")
 
 def guard(size):
     if size and size>LIMIT: raise ValueError(f"Archivo mayor al límite configurado ({LIMIT_MB} MB).")
@@ -55,7 +55,7 @@ def http_download(url,folder,progress):
         if not button or not button.get("href"): raise RuntimeError("No encontré enlace público de descarga en MediaFire.")
         url=button["href"]
     if "drive.google.com" in (urlparse(url).hostname or ""):
-        m=re.search(r"/file/d/([\\w-]+)|[?&]id=([\\w-]+)",url)
+        m=re.search(r"/file/d/([\w-]+)|[?&]id=([\w-]+)",url)
         if not m: raise RuntimeError("Solo se admiten archivos públicos de Drive, no carpetas.")
         fid=next(x for x in m.groups() if x)
         r=s.get("https://drive.usercontent.google.com/download",params={"id":fid,"export":"download"},stream=True,timeout=45); r.raise_for_status()
@@ -69,7 +69,7 @@ def http_download(url,folder,progress):
         r=s.get(url,stream=True,allow_redirects=True,timeout=(25,60)); r.raise_for_status()
     size=int(r.headers.get("Content-Length","0") or 0); guard(size)
     disp=r.headers.get("Content-Disposition","")
-    m=re.search(r'filename\\*?=(?:UTF-8\\'\\'|")?([^;"]+)',disp,re.I)
+    m=re.search(r'filename="?([^;"]+)',disp,re.I)
     filename=clean_name(m.group(1).strip('"') if m else Path(urlparse(r.url).path).name)
     if not Path(filename).suffix: filename+=mimetypes.guess_extension(r.headers.get("Content-Type","").split(";")[0]) or ".bin"
     target=Path(folder)/filename; count=0
@@ -103,7 +103,7 @@ def youtube_download(url,folder,progress):
     raise RuntimeError("YouTube no generó ningún archivo.")
 
 def safe_member(name):
-    p=Path(name.replace("\\\\","/"))
+    p=Path(name.replace("\\","/"))
     if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]): raise ValueError("Ruta no segura dentro del comprimido.")
     return p
 
