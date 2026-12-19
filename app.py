@@ -78,7 +78,7 @@ def resolve_drive(url, session):
     host=(urlparse(url).hostname or "").lower()
     if host not in ("drive.google.com","docs.google.com"):
         return url
-    match=re.search(r"/file/d/([\\w-]+)|/uc\\?.*?[?&]id=([\\w-]+)|[?&]id=([\\w-]+)",url)
+    match=re.search(r"/file/d/([\w-]+)|/uc\?.*?[?&]id=([\w-]+)|[?&]id=([\w-]+)",url)
     if not match:
         raise RuntimeError("Solo se admiten archivos individuales públicos de Google Drive, no carpetas.")
     file_id=next((x for x in match.groups() if x),None)
@@ -126,7 +126,7 @@ def http_download(url,folder,progress):
         if "text/html" in content_type:
             raise RuntimeError("El enlace devolvió una página web, no un archivo descargable.")
         disposition=response.headers.get("Content-Disposition","")
-        filename_match=re.search(r'filename\\*?=(?:UTF-8\\'\\')?["\\']?([^;"\\']+)',disposition,re.I)
+        filename_match=re.search(r"filename\*?=(?:UTF-8'')?[\"']?([^;\"']+)",disposition,re.I)
         raw_name=unquote(filename_match.group(1)) if filename_match else Path(urlparse(response.url).path).name
         filename=clean_name(raw_name or "archivo")
         if not Path(filename).suffix:
