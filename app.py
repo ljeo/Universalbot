@@ -19,6 +19,7 @@ from pyrogram.types import BotCommand
 from pyrogram.handlers import MessageHandler
 from yt_dlp import YoutubeDL
 from source_router import DIRECT_VIDEO_EXTENSIONS, resolve_source
+from public_extractors import resolve_public_video_url
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -199,7 +200,15 @@ async def run_download(message, url, status):
         await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
         await validate_url(url)
         source_type = resolve_source(url)
-        if source_type == "direct":
+        if source_type in {"wikimedia", "archive"}:
+            await safe_edit(status, "🔎 Buscando el archivo público en la biblioteca…")
+            resolved_url = await resolve_public_video_url(url)
+            if not resolved_url:
+                raise RuntimeError("No se pudo resolver el vídeo público de esa página.")
+            # Validate the final host too, not only the submitted page URL.
+            await validate_url(resolved_url)
+            video = await download_direct_video(resolved_url, folder, status)
+        elif source_type == "direct":
             video = await download_direct_video(url, folder, status)
         else:
             loop = asyncio.get_running_loop()
