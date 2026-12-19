@@ -1,0 +1,7 @@
+pyrogram==2.0.106
+TgCrypto>=1.2.5
+aiohttp>=3.9,<4
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+yt-dlp[default]>=2026.12.12
+rarfile>=4.2,<6
