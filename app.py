@@ -30,6 +30,7 @@ API_HASH = os.getenv("API_HASH", "").strip()
 MAX_FILE_SIZE_MB = max(50, int(os.getenv("MAX_FILE_SIZE_MB", "1900")))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 SEND_TIMEOUT = max(120, int(os.getenv("SEND_TIMEOUT_SECONDS", "1800")))
+YOUTUBE_COOKIES_FILE = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
 
 if not TOKEN or not API_ID or not API_HASH:
     raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
@@ -103,6 +104,10 @@ def download_video(url, folder, loop, status):
 
     options = {
         "format": "bv*+ba/b",
+        # YouTube now relies on JavaScript challenges; Deno and yt-dlp-ejs
+        # are installed by the Render build. Cookies are optional and must
+        # be mounted as a private Render Secret File, never committed.
+        "js_runtimes": {"deno": {}},
         "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
         "noplaylist": True,
         "merge_output_format": "mp4",
@@ -117,6 +122,13 @@ def download_video(url, folder, loop, status):
         "fragment_retries": 3,
         "overwrites": False,
     }
+    if YOUTUBE_COOKIES_FILE:
+        cookie_path = Path(YOUTUBE_COOKIES_FILE)
+        if not cookie_path.is_file():
+            raise RuntimeError(
+                "YOUTUBE_COOKIES_FILE está configurado, pero no existe el archivo secreto en Render."
+            )
+        options["cookiefile"] = str(cookie_path)
     with YoutubeDL(options) as ydl:
         code = ydl.download([url])
     if code:
