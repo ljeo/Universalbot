@@ -135,14 +135,22 @@ def download_video(url, folder, loop, status):
             raise RuntimeError(
                 "YOUTUBE_COOKIES_FILE está configurado, pero no existe el archivo secreto en Render."
             )
-        options["cookiefile"] = str(cookie_path)
+        # Render Secret Files are read-only. yt-dlp may rewrite its cookie jar,
+        # so give it a private writable copy inside this job's temporary folder.
+        writable_cookie_path = folder / "youtube_cookies.txt"
+        shutil.copyfile(cookie_path, writable_cookie_path)
+        try:
+            writable_cookie_path.chmod(0o600)
+        except OSError:
+            pass
+        options["cookiefile"] = str(writable_cookie_path)
     with YoutubeDL(options) as ydl:
         code = ydl.download([url])
     if code:
         raise RuntimeError("El descargador no pudo completar el enlace.")
     candidates = [
         item for item in folder.iterdir()
-        if item.is_file() and item.suffix.lower() not in {".part", ".ytdl", ".json"}
+        if item.is_file() and item.suffix.lower() not in {".part", ".ytdl", ".json", ".txt"}
         and item.stat().st_size > 0
     ]
     if not candidates:
