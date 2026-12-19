@@ -1,4 +1,4 @@
-import asyncio, html, logging, mimetypes, os, re, shutil, tempfile, threading, time, zipfile
+import asyncio, html, logging, mimetypes, os, re, shutil, subprocess, tempfile, threading, time, zipfile
 
 # Pyrogram 2.0 expects a current event loop during import (Python 3.14 no longer creates one automatically).
 asyncio.set_event_loop(asyncio.new_event_loop())
@@ -195,6 +195,43 @@ def extract_archive(archive,folder,password):
                 if p.is_file(): output.append(p)
     return output
 
+def get_video_metadata(path):
+    """Obtiene duración/dimensiones y crea una miniatura JPEG compatible con Telegram."""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height:format=duration",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, timeout=30
+    )
+    if probe.returncode != 0:
+        raise RuntimeError("No se pudieron leer los metadatos del vídeo con ffprobe.")
+    import json
+    data = json.loads(probe.stdout or "{}")
+    streams = data.get("streams") or []
+    if not streams:
+        raise RuntimeError("El archivo no contiene una pista de vídeo válida.")
+    width = int(streams[0].get("width") or 0)
+    height = int(streams[0].get("height") or 0)
+    duration = max(1, int(float((data.get("format") or {}).get("duration") or 0)))
+    if not width or not height:
+        raise RuntimeError("El vídeo no tiene dimensiones válidas.")
+    thumb = path.with_name(path.stem + "_thumb.jpg")
+    seek = max(0, min(duration - 1, 1))
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-ss", str(seek), "-i", str(path),
+         "-frames:v", "1", "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+         "-q:v", "5", str(thumb)],
+        capture_output=True, timeout=45
+    )
+    if result.returncode != 0 or not thumb.exists() or thumb.stat().st_size == 0:
+        thumb.unlink(missing_ok=True)
+        raise RuntimeError("No se pudo generar la miniatura del vídeo.")
+    if thumb.stat().st_size > 200 * 1024:
+        thumb.unlink(missing_ok=True)
+        raise RuntimeError("La miniatura generada supera el límite de Telegram.")
+    return duration, width, height, thumb
+
+
 async def send_file(message,path,status):
     p=Path(path); mime=mimetypes.guess_type(p.name)[0] or ""
     last_report=0.0
@@ -212,8 +249,15 @@ async def send_file(message,path,status):
             log.debug("No se pudo actualizar el progreso de envío",exc_info=True)
     async def send():
         if mime.startswith("video/") and p.stat().st_size<2*1024**3:
-            return await message.reply_video(str(p),caption=html.escape(p.name),supports_streaming=True,
-                                             progress=upload_progress)
+            duration, width, height, thumb = await asyncio.to_thread(get_video_metadata, p)
+            try:
+                return await message.reply_video(
+                    str(p), caption=html.escape(p.name), duration=duration,
+                    width=width, height=height, thumb=str(thumb),
+                    supports_streaming=True, progress=upload_progress
+                )
+            finally:
+                thumb.unlink(missing_ok=True)
         return await message.reply_document(str(p),caption=html.escape(p.name),progress=upload_progress)
     try:
         await asyncio.wait_for(send(),timeout=SEND_TIMEOUT_SECONDS)
