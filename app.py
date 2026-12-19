@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import aiohttp
 from aiohttp import web
 from pyrogram import Client, filters, idle
 from pyrogram.types import BotCommand
@@ -133,14 +134,74 @@ def download_video(url, folder, loop, status):
     return result
 
 
+async def download_direct_video(url, folder, status):
+    """Download a public direct video URL without passing it through yt-dlp."""
+    parsed = urlsplit(url)
+    suffix = Path(parsed.path).suffix.lower()
+    allowed = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpeg", ".mpg"}
+    if suffix not in allowed:
+        raise ValueError("El enlace no parece ser un archivo de vídeo directo.")
+
+    target = Path(folder) / ("video" + suffix)
+    timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=90)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; Universalbot/1.0)",
+        "Accept": "video/*,application/octet-stream;q=0.9,*/*;q=0.8",
+    }
+    downloaded = 0
+    last_update = 0.0
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with session.get(url, allow_redirects=True) as response:
+            if response.status in {401, 403, 404}:
+                raise RuntimeError(
+                    f"El servidor rechazó el enlace directo (HTTP {response.status}). "
+                    "Necesitas un enlace público que permita la descarga."
+                )
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "").lower()
+            if not (content_type.startswith("video/") or
+                    "application/octet-stream" in content_type or
+                    "binary/octet-stream" in content_type):
+                raise RuntimeError(
+                    "El enlace no devolvió un archivo de vídeo. "
+                    f"Tipo recibido: {content_type or 'desconocido'}."
+                )
+            length = response.content_length
+            if length and length > MAX_FILE_SIZE:
+                raise RuntimeError(f"El vídeo supera el límite de {MAX_FILE_SIZE_MB} MB.")
+            with target.open("wb") as output:
+                async for chunk in response.content.iter_chunked(1024 * 1024):
+                    downloaded += len(chunk)
+                    if downloaded > MAX_FILE_SIZE:
+                        raise RuntimeError(f"El vídeo supera el límite de {MAX_FILE_SIZE_MB} MB.")
+                    output.write(chunk)
+                    now = time.monotonic()
+                    if now - last_update >= 4:
+                        last_update = now
+                        if length:
+                            percent = downloaded * 100 / length
+                            await safe_edit(status, f"⬇️ Descargando vídeo directo: {percent:.1f}%")
+                        else:
+                            mb = downloaded / (1024 * 1024)
+                            await safe_edit(status, f"⬇️ Descargando vídeo directo: {mb:.1f} MB")
+    if downloaded == 0:
+        raise RuntimeError("El servidor devolvió un archivo vacío.")
+    return target
+
+
 async def run_download(message, url, status):
     key = user_key(message)
     folder = tempfile.mkdtemp(prefix="universalbot_anime_")
     try:
         await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
         await validate_url(url)
-        loop = asyncio.get_running_loop()
-        video = await asyncio.to_thread(download_video, url, folder, loop, status)
+        parsed = urlsplit(url)
+        direct_video_exts = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpeg", ".mpg"}
+        if Path(parsed.path).suffix.lower() in direct_video_exts:
+            video = await download_direct_video(url, folder, status)
+        else:
+            loop = asyncio.get_running_loop()
+            video = await asyncio.to_thread(download_video, url, folder, loop, status)
         await safe_edit(status, "✅ Descarga terminada. Enviando el vídeo a Telegram…")
         await asyncio.wait_for(
             message.reply_video(
