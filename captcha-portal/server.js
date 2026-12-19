@@ -13,7 +13,7 @@ const SHARED_SECRET = process.env.CAPTCHA_PORTAL_SECRET || "";
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const sessions = new Map();
-const ALLOWED_HOSTS = [/^(?:www\.)?animeflv\.[a-z.]+$/i, /^(?:www\.)?jkanime\.[a-z.]+$/i];
+const ALLOWED_HOSTS = [/^(?:www\\.)?animeflv\\.[a-z]{2,}$/i, /^(?:www\\.)?jkanime\\.[a-z]{2,}$/i];
 
 
 function isPublicAddress(address) {
@@ -130,8 +130,8 @@ app.get("/s/:id", sessionAuth, (_req, res) => {
 const id=${JSON.stringify(_req.params.id)}, token=new URLSearchParams(location.search).get("token");
 async function api(path,body){const r=await fetch(path+"?token="+encodeURIComponent(token),{method:body?"POST":"GET",headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(await r.text());return r;}
 async function refresh(){try{const r=await api("/session/"+id+"/screenshot");document.getElementById("shot").src=URL.createObjectURL(await r.blob());const s=await (await api("/session/"+id+"/status")).json();document.getElementById("status").textContent=s.found?"Se detectó una posible URL multimedia. Puedes volver al bot.":"Navega y completa la verificación manualmente."; }catch(e){document.getElementById("status").textContent=e.message;}}
-async function clickAt(){try{await api("/session/"+id+"/click",{x:Number(x.value),y:Number(y.value)});await refresh();}catch(e){status.textContent=e.message;}}
-async function typeText(){try{await api("/session/"+id+"/type",{text:txt.value});await refresh();}catch(e){status.textContent=e.message;}}
+async function clickAt(){try{const px=Number(document.getElementById("x").value),py=Number(document.getElementById("y").value);await api("/session/"+id+"/click",{x:px,y:py});await refresh();}catch(e){document.getElementById("status").textContent=e.message;}}
+async function typeText(){try{const value=document.getElementById("txt").value;await api("/session/"+id+"/type",{text:value});await refresh();}catch(e){document.getElementById("status").textContent=e.message;}}
 setInterval(refresh,3000);refresh();
 </script></html>`);
 });
