@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from pyrogram import Client, filters, idle
 from pyrogram.types import BotCommand
+from pyrogram.handlers import MessageHandler
 from yt_dlp import YoutubeDL
 
 logging.basicConfig(
@@ -32,7 +33,7 @@ SEND_TIMEOUT = max(120, int(os.getenv("SEND_TIMEOUT_SECONDS", "1800")))
 if not TOKEN or not API_ID or not API_HASH:
     raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
 
-bot = Client("universalbot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN)
+bot = None
 active_jobs = {}
 
 
@@ -161,7 +162,6 @@ async def run_download(message, url, status):
         active_jobs.pop(key, None)
 
 
-@bot.on_message(filters.command("start"))
 async def start(_, message):
     await message.reply_text(
         "🍥 **Bot descargador de anime y vídeo**\n\n"
@@ -171,7 +171,6 @@ async def start(_, message):
     )
 
 
-@bot.on_message(filters.command(["ayuda", "help"]))
 async def help_cmd(_, message):
     await message.reply_text(
         "📥 **Cómo usarlo**\n\n"
@@ -187,7 +186,6 @@ async def help_cmd(_, message):
     )
 
 
-@bot.on_message(filters.command("cancelar"))
 async def cancel_cmd(_, message):
     key = user_key(message)
     task = active_jobs.get(key)
@@ -197,7 +195,6 @@ async def cancel_cmd(_, message):
         await message.reply_text("No tienes ninguna descarga activa.")
 
 
-@bot.on_message(filters.text & ~filters.command(["start", "ayuda", "help", "cancelar"]))
 async def link_handler(_, message):
     text = (message.text or "").strip()
     match = re.search(r"https?://\S+", text)
@@ -218,12 +215,20 @@ async def health(_):
 
 
 async def main():
-    # The Client is created at import time, before asyncio.run() creates its loop.
-    # Make Pyrogram and its dispatcher use the active loop for all worker tasks.
-    current_loop = asyncio.get_running_loop()
-    bot.loop = current_loop
-    bot.dispatcher.loop = current_loop
+    global bot
+    # Create Pyrogram inside the active asyncio loop to keep its dispatcher
+    # bound to the same loop throughout startup and shutdown.
+    bot = Client("universalbot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN)
+    bot.add_handler(MessageHandler(start, filters.command("start")))
+    bot.add_handler(MessageHandler(help_cmd, filters.command(["ayuda", "help"])))
+    bot.add_handler(MessageHandler(cancel_cmd, filters.command("cancelar")))
+    bot.add_handler(MessageHandler(
+        link_handler,
+        filters.text & ~filters.command(["start", "ayuda", "help", "cancelar"]),
+    ))
+    log.info("Iniciando cliente de Telegram…")
     await bot.start()
+    log.info("Cliente de Telegram conectado correctamente.")
     await bot.set_bot_commands([
         BotCommand("start", "Iniciar el bot"),
         BotCommand("ayuda", "Cómo descargar"),
