@@ -14,8 +14,6 @@ services:
       - key: API_HASH
         sync: false
       - key: MAX_FILE_SIZE_MB
-        value: "4096"
-      - key: DOWNLOAD_TIMEOUT_SECONDS
-        value: "7200"
+        value: "1900"
       - key: SEND_TIMEOUT_SECONDS
         value: "1800"
