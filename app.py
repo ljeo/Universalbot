@@ -218,6 +218,11 @@ async def health(_):
 
 
 async def main():
+    # The Client is created at import time, before asyncio.run() creates its loop.
+    # Make Pyrogram and its dispatcher use the active loop for all worker tasks.
+    current_loop = asyncio.get_running_loop()
+    bot.loop = current_loop
+    bot.dispatcher.loop = current_loop
     await bot.start()
     await bot.set_bot_commands([
         BotCommand("start", "Iniciar el bot"),
