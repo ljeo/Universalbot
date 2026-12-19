@@ -107,7 +107,7 @@ app.post("/api/sessions", serviceAuth, async (req, res) => {
         const headers = response.headers();
         const type = (headers["content-type"] || "").toLowerCase();
         const responseUrl = response.url();
-        if (type.startsWith("video/") || /\.m3u8(?:$|\?)/i.test(responseUrl) || /\.mp4(?:$|\?)/i.test(responseUrl)) {
+        if (type.startsWith("video/mp4") || /\.mp4(?:$|\?)/i.test(responseUrl)) {
           found.add(responseUrl);
         }
       } catch {}
