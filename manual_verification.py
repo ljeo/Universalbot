@@ -17,7 +17,7 @@ async def try_manual_verification(message, page_url, status):
     if not PORTAL_URL or not PORTAL_SECRET:
         return None
     host = (urlsplit(page_url).hostname or "").lower()
-    if not re.fullmatch(r"(?:www\\.)?(?:animeflv|jkanime)\\.[a-z]{2,}", host):
+    if not re.fullmatch(r"(?:www\.)?(?:animeflv|jkanime)\.[a-z]{2,}", host):
         return None
 
     timeout = aiohttp.ClientTimeout(total=20)
