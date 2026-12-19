@@ -11,7 +11,12 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# Deno is installed in the Render user home (no system-wide writes required).
+DENO_BIN = Path.home() / ".deno" / "bin"
+os.environ["PATH"] = str(DENO_BIN) + os.pathsep + os.environ.get("PATH", "")
+
 import aiohttp
+import imageio_ffmpeg
 from aiohttp import web
 from pyrogram import Client, filters, idle
 from pyrogram.types import BotCommand
@@ -108,6 +113,8 @@ def download_video(url, folder, loop, status):
         # are installed by the Render build. Cookies are optional and must
         # be mounted as a private Render Secret File, never committed.
         "js_runtimes": {"deno": {}},
+        # Use the FFmpeg binary bundled by imageio-ffmpeg; no apt-get required.
+        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
         "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
         "noplaylist": True,
         "merge_output_format": "mp4",
