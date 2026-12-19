@@ -198,7 +198,6 @@ async def run_download(message, url, status):
     try:
         await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
         await validate_url(url)
-        parsed = urlsplit(url)
         source_type = resolve_source(url)
         if source_type == "direct":
             video = await download_direct_video(url, folder, status)
