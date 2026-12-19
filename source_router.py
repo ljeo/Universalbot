@@ -26,12 +26,14 @@ def resolve_source(url: str) -> str:
     if any(host == domain or host.endswith("." + domain) for domain in BLOCKED_DOMAINS):
         raise ValueError("Esta fuente está desactivada en Universalbot.")
 
-    if parsed.path.lower().endswith(tuple(DIRECT_VIDEO_EXTENSIONS)):
-        return "direct"
+    # Page URLs on known libraries need their metadata resolver even when
+    # their page path happens to end with a media-looking suffix.
     if host == "commons.wikimedia.org":
         return "wikimedia"
     if host == "archive.org" or host.endswith(".archive.org"):
         return "archive"
+    if parsed.path.lower().endswith(tuple(DIRECT_VIDEO_EXTENSIONS)):
+        return "direct"
 
     # yt-dlp is the generic fallback for its supported public extractors.
     return "extractor"
