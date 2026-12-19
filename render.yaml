@@ -3,7 +3,7 @@ services:
     name: universalbot
     runtime: python
     plan: free
-    buildCommand: PROJECT_DIR="$PWD" && apt-get update && apt-get install -y unar ffmpeg curl ca-certificates git && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh && git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git "$HOME/bgutil-ytdlp-pot-provider" && cd "$HOME/bgutil-ytdlp-pot-provider/server" && deno install --allow-scripts=npm:canvas --frozen && cd "$PROJECT_DIR" && pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /
     envVars:
@@ -19,5 +19,4 @@ services:
         sync: false
       - key: MAX_FILE_SIZE_MB
         value: "4096"
-      - key: YOUTUBE_COOKIES
         sync: false
