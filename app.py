@@ -25,9 +25,8 @@ log = logging.getLogger("Universalbot")
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 API_ID = int(os.getenv("API_ID", "0") or 0)
 API_HASH = os.getenv("API_HASH", "").strip()
-MAX_FILE_SIZE_MB = max(50, int(os.getenv("MAX_FILE_SIZE_MB", "4096")))
+MAX_FILE_SIZE_MB = max(50, int(os.getenv("MAX_FILE_SIZE_MB", "1900")))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
-DOWNLOAD_TIMEOUT = max(120, int(os.getenv("DOWNLOAD_TIMEOUT_SECONDS", "7200")))
 SEND_TIMEOUT = max(120, int(os.getenv("SEND_TIMEOUT_SECONDS", "1800")))
 
 if not TOKEN or not API_ID or not API_HASH:
@@ -140,10 +139,7 @@ async def run_download(message, url, status):
         await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
         await validate_url(url)
         loop = asyncio.get_running_loop()
-        video = await asyncio.wait_for(
-            asyncio.to_thread(download_video, url, folder, loop, status),
-            timeout=DOWNLOAD_TIMEOUT,
-        )
+        video = await asyncio.to_thread(download_video, url, folder, loop, status)
         await safe_edit(status, "✅ Descarga terminada. Enviando el vídeo a Telegram…")
         await asyncio.wait_for(
             message.reply_video(
