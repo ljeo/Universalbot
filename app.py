@@ -3,10 +3,10 @@ import asyncio, html, logging, mimetypes, os, re, shutil, subprocess, tempfile, 
 # Pyrogram 2.0 expects a current event loop during import (Python 3.14 no longer creates one automatically).
 asyncio.set_event_loop(asyncio.new_event_loop())
 from pathlib import Path
-from urllib.parse import unquote, urlparse
-import aiohttp, requests, rarfile, user_agent
+from urllib.parse import unquote
+import aiohttp, rarfile
 from aiohttp import web
-from bs4 import BeautifulSoup
+from pydownloader.downloader import Downloader
 from pyrogram import Client, filters, idle
 from pyrogram.types import Message, BotCommand
 
@@ -57,102 +57,19 @@ def update_progress(loop,msg,done,total):
     except Exception:
         log.debug("No se pudo programar la actualización del progreso",exc_info=True)
 
-def resolve_drive(url, session):
-    host=(urlparse(url).hostname or "").lower()
-    if host not in ("drive.google.com","docs.google.com"):
-        return url
-    match=re.search(r"/file/d/([\w-]+)|/uc\?.*?[?&]id=([\w-]+)|[?&]id=([\w-]+)",url)
-    if not match:
-        raise RuntimeError("Solo se admiten archivos individuales públicos de Google Drive, no carpetas.")
-    file_id=next((x for x in match.groups() if x),None)
-    if not file_id:
-        raise RuntimeError("No pude identificar el archivo de Google Drive.")
-    response=session.get("https://drive.usercontent.google.com/download",
-                         params={"id":file_id,"export":"download"},stream=True,timeout=(25,60))
-    if response.status_code>=400:
-        response.raise_for_status()
-    content_type=response.headers.get("Content-Type","").lower()
-    if "text/html" in content_type:
-        body=response.text
-        soup=BeautifulSoup(body,"html.parser")
-        form=soup.find("form")
-        if not form:
-            response.close()
-            raise RuntimeError("Google Drive requiere permisos o no permitió descargar el archivo.")
-        action=form.get("action") or "https://drive.usercontent.google.com/download"
-        params={x.get("name"):x.get("value","") for x in form.select("input[type=hidden][name]")}
-        response.close()
-        response=session.get(action,params=params,stream=True,timeout=(25,60))
-        response.raise_for_status()
-    return response
-
-
 def http_download(url,folder,progress):
-    session=requests.Session()
-    session.headers["User-Agent"]=user_agent.generate_user_agent()
-    parsed=urlparse(url)
-    if parsed.scheme not in ("http","https"):
-        raise ValueError("Enlace HTTP/HTTPS no válido.")
-    host=(parsed.hostname or "").lower()
-    response=None
-    try:
-        if "mediafire.com" in host:
-            # Método del módulo pydownloader/mediafire.py de Pyro.DL:
-            # reconstruye la página canónica por ID, evitando el redirect
-            # de enlaces compartidos hacia /file?action=check.
-            mediafire_parts=[part for part in parsed.path.split("/") if part]
-            file_match=re.search(r"/file/([^/?#]+)",parsed.path)
-            if file_match:
-                file_id=file_match.group(1)
-            elif host.startswith("download") and len(mediafire_parts)>=2:
-                file_id=mediafire_parts[1]
-            else:
-                raise RuntimeError("No pude identificar el ID del archivo de MediaFire.")
-            page=session.get(f"https://www.mediafire.com/file/{file_id}/",timeout=(20,40))
-            page.raise_for_status()
-            button=BeautifulSoup(page.text,"html.parser").select_one("#downloadButton")
-            if not button or not button.get("href"):
-                raise RuntimeError("MediaFire no mostró un enlace público de descarga para ese archivo.")
-            url=button["href"]
-        if "drive.google.com" in host or "docs.google.com" in host:
-            response=resolve_drive(url,session)
-        else:
-            response=session.get(url,stream=True,allow_redirects=True,timeout=(25,60))
-            response.raise_for_status()
-        size=int(response.headers.get("Content-Length","0") or 0)
-        guard(size)
-        content_type=response.headers.get("Content-Type","").lower()
-        if "text/html" in content_type:
-            raise RuntimeError("El enlace devolvió una página web, no un archivo descargable.")
-        disposition=response.headers.get("Content-Disposition","")
-        filename_match=re.search(r"filename\*?=(?:UTF-8'')?[\"']?([^;\"']+)",disposition,re.I)
-        raw_name=unquote(filename_match.group(1)) if filename_match else Path(urlparse(response.url).path).name
-        filename=clean_name(raw_name or "archivo")
-        if not Path(filename).suffix:
-            filename+=mimetypes.guess_extension(content_type.split(";")[0]) or ".bin"
-        target=Path(folder)/filename
-        downloaded=0
-        last_report=time.monotonic()
-        with target.open("wb") as output:
-            for chunk in response.iter_content(chunk_size=256*1024):
-                if not chunk:
-                    continue
-                downloaded+=len(chunk)
-                guard(downloaded)
-                output.write(chunk)
-                now=time.monotonic()
-                if progress and now-last_report>=1:
-                    progress(downloaded,size)
-                    last_report=now
+    # Ejecuta el flujo Downloader de Pyro.DL en un hilo de trabajo para
+    # mantener libre el event loop principal de Pyrogram.
+    downloader=Downloader(destpath=str(folder)+os.sep,max_size=LIMIT)
+
+    async def pyro_progress(_downloader,filename,current,total,speed,args):
         if progress:
-            progress(downloaded,size)
-        if downloaded==0:
-            raise RuntimeError("El servidor no entregó ningún dato.")
-        return target
-    finally:
-        if response is not None:
-            response.close()
-        session.close()
+            progress(current,total)
+
+    result=asyncio.run(downloader.download_url(url,progressfunc=pyro_progress))
+    if not result:
+        raise RuntimeError("Pyro.DL no pudo obtener el archivo desde ese enlace.")
+    return Path(result)
 
 def safe_member(name):
     p=Path(name.replace("\\","/"))
