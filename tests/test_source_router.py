@@ -8,6 +8,16 @@ class SourceRouterTests(unittest.TestCase):
     def test_direct_video(self):
         self.assertEqual(resolve_source("https://cdn.example/video.mp4"), "direct")
 
+    def test_additional_direct_video_formats(self):
+        for extension in (".webm", ".mov", ".mkv", ".ts", ".3gp", ".ogv"):
+            with self.subTest(extension=extension):
+                self.assertEqual(
+                    resolve_source("https://cdn.example/video" + extension), "direct"
+                )
+
+    def test_extensionless_public_url_uses_extractor_fallback(self):
+        self.assertEqual(resolve_source("https://cdn.example/watch/abc"), "extractor")
+
     def test_wikimedia_route(self):
         self.assertEqual(
             resolve_source("https://commons.wikimedia.org/wiki/File:Sample.webm"),
