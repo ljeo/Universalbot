@@ -1,4 +1,4 @@
-""""Route public, authorized video URLs to the appropriate downloader."""
+"""Route public, authorized video URLs to the appropriate downloader."""
 from urllib.parse import urlsplit
 
 DIRECT_VIDEO_EXTENSIONS = {
