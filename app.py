@@ -129,7 +129,9 @@ def extract_archive(archive,folder,password):
             infos=z.infolist()
             if len(infos)>500: raise ValueError("RAR con demasiados archivos.")
             for i in infos:
-                safe_member(i.filename); total+=i.file_size
+                safe_member(i.filename)
+                if getattr(i,"is_symlink",lambda:False)(): raise ValueError("No se permiten enlaces simbólicos en RAR.")
+                total+=i.file_size
                 if total>EXTRACT_LIMIT: raise ValueError("Contenido descomprimido demasiado grande.")
             for i in infos:
                 if i.isdir(): continue
