@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -143,10 +144,6 @@ async def download_direct_video(url, folder, status):
     """Download a public direct video URL without passing it through yt-dlp."""
     parsed = urlsplit(url)
     suffix = Path(parsed.path).suffix.lower()
-    if suffix not in DIRECT_VIDEO_EXTENSIONS:
-        raise ValueError("El enlace no parece ser un archivo de vídeo directo.")
-
-    target = Path(folder) / ("video" + suffix)
     timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=90)
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; Universalbot/1.0)",
@@ -173,6 +170,24 @@ async def download_direct_video(url, folder, status):
             length = response.content_length
             if length and length > MAX_FILE_SIZE:
                 raise RuntimeError(f"El vídeo supera el límite de {MAX_FILE_SIZE_MB} MB.")
+            mime = content_type.split(";", 1)[0].strip()
+            mime_suffix = {
+                "video/mp4": ".mp4", "video/webm": ".webm",
+                "video/quicktime": ".mov", "video/x-matroska": ".mkv",
+                "video/x-msvideo": ".avi", "video/mpeg": ".mpeg",
+                "video/ogg": ".ogv", "video/mp2t": ".ts",
+                "video/3gpp": ".3gp", "video/x-flv": ".flv",
+                "video/x-ms-wmv": ".wmv",
+            }.get(mime, "")
+            disposition = response.headers.get("Content-Disposition", "")
+            filename_match = re.search(r"""filename\*?=(?:UTF-8'')?"?([^";]+)""", disposition, re.I)
+            name_suffix = Path(filename_match.group(1)).suffix.lower() if filename_match else ""
+            chosen_suffix = suffix if suffix in DIRECT_VIDEO_EXTENSIONS else (
+                name_suffix if name_suffix in DIRECT_VIDEO_EXTENSIONS else mime_suffix
+            )
+            if not chosen_suffix:
+                raise RuntimeError("El servidor confirma un vídeo, pero no indica un formato reconocible.")
+            target = Path(folder) / ("video" + chosen_suffix)
             with target.open("wb") as output:
                 async for chunk in response.content.iter_chunked(1024 * 1024):
                     downloaded += len(chunk)
@@ -191,6 +206,34 @@ async def download_direct_video(url, folder, status):
     if downloaded == 0:
         raise RuntimeError("El servidor devolvió un archivo vacío.")
     return target
+
+
+def prepare_video_metadata(video, folder):
+    """Create a Telegram thumbnail and read duration/dimensions with FFmpeg."""
+    video = Path(video)
+    thumbnail = Path(folder) / "thumbnail.jpg"
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "info", "-ss", "1",
+        "-i", str(video), "-frames:v", "1", "-vf", "scale=320:-2",
+        "-q:v", "4", "-y", str(thumbnail),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+    diagnostic = (result.stderr or "") + (result.stdout or "")
+    duration_match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", diagnostic)
+    duration = 0
+    if duration_match:
+        hours, minutes, seconds = duration_match.groups()
+        duration = int(round(int(hours) * 3600 + int(minutes) * 60 + float(seconds)))
+    size_match = re.search(r"Video:.*?(\\d{2,5})x(\\d{2,5})", diagnostic, re.S)
+    width, height = (int(size_match.group(1)), int(size_match.group(2))) if size_match else (None, None)
+    if not thumbnail.exists() or thumbnail.stat().st_size == 0:
+        retry = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(video),
+            "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", "-y", str(thumbnail),
+        ]
+        subprocess.run(retry, capture_output=True, text=True, timeout=90)
+    return thumbnail if thumbnail.exists() and thumbnail.stat().st_size else None, duration, width, height
 
 
 async def run_download(message, url, status):
@@ -212,12 +255,26 @@ async def run_download(message, url, status):
             video = await download_direct_video(url, folder, status)
         else:
             loop = asyncio.get_running_loop()
-            video = await asyncio.to_thread(download_video, url, folder, loop, status)
+            try:
+                video = await asyncio.to_thread(download_video, url, folder, loop, status)
+            except Exception as extractor_error:
+                try:
+                    video = await download_direct_video(url, folder, status)
+                except Exception:
+                    raise extractor_error
+        await safe_edit(status, "🛠️ Preparando miniatura y duración…")
+        thumbnail, duration, width, height = await asyncio.to_thread(
+            prepare_video_metadata, video, folder
+        )
         await safe_edit(status, "✅ Descarga terminada. Enviando el vídeo a Telegram…")
         await asyncio.wait_for(
             message.reply_video(
                 str(video),
                 caption=f"🎬 {html.escape(video.stem[:900])}",
+                duration=duration or None,
+                width=width or None,
+                height=height or None,
+                thumb=str(thumbnail) if thumbnail else None,
                 supports_streaming=True,
             ),
             timeout=SEND_TIMEOUT,
