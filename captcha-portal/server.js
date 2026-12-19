@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import express from "express";
 import puppeteer from "puppeteer";
 
@@ -12,6 +14,30 @@ const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const sessions = new Map();
 const ALLOWED_HOSTS = [/^(?:www\.)?animeflv\.[a-z.]+$/i, /^(?:www\.)?jkanime\.[a-z.]+$/i];
+
+
+function isPublicAddress(address) {
+  if (net.isIP(address) === 4) {
+    const p = address.split(".").map(Number);
+    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 ||
+      (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) ||
+      p[0] >= 224);
+  }
+  if (net.isIP(address) === 6) {
+    const a = address.toLowerCase();
+    return !(a === "::" || a === "::1" || a.startsWith("fc") || a.startsWith("fd") ||
+      a.startsWith("fe8") || a.startsWith("fe9") || a.startsWith("fea") || a.startsWith("feb") ||
+      a.startsWith("::ffff:"));
+  }
+  return false;
+}
+async function publicHost(hostname) {
+  try {
+    const records = await dns.lookup(hostname, { all: true, verbatim: true });
+    return records.length > 0 && records.every((record) => isPublicAddress(record.address));
+  } catch { return false; }
+}
 
 function allowedUrl(value) {
   let url;
@@ -64,6 +90,16 @@ app.post("/api/sessions", serviceAuth, async (req, res) => {
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
     });
     const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on("request", async (request) => {
+      try {
+        const target = new URL(request.url());
+        if (["data:", "blob:", "about:"].includes(target.protocol)) return request.continue();
+        if (!["http:", "https:"].includes(target.protocol) || !target.hostname ||
+            !(await publicHost(target.hostname))) return request.abort("blockedbyclient");
+        return request.continue();
+      } catch { return request.abort("blockedbyclient"); }
+    });
     await page.setViewport({ width: 1280, height: 900 });
     const found = new Set();
     page.on("response", async (response) => {
