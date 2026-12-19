@@ -13,7 +13,7 @@ const SHARED_SECRET = process.env.CAPTCHA_PORTAL_SECRET || "";
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const sessions = new Map();
-const ALLOWED_HOSTS = [/^(?:www\\.)?animeflv\\.[a-z]{2,}$/i, /^(?:www\\.)?jkanime\\.[a-z]{2,}$/i];
+const ALLOWED_HOSTS = [/^(?:www\.)?animeflv\.[a-z]{2,}$/i, /^(?:www\.)?jkanime\.[a-z]{2,}$/i];
 
 
 function isPublicAddress(address) {
