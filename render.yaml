@@ -3,7 +3,7 @@ services:
     name: universalbot
     runtime: python
     plan: free
-    buildCommand: apt-get update && apt-get install -y unar ffmpeg && pip install -r requirements.txt
+    buildCommand: apt-get update && apt-get install -y ffmpeg && pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /
     envVars:
@@ -13,9 +13,7 @@ services:
         sync: false
       - key: API_HASH
         sync: false
-      - key: OWNER_ID
-        sync: false
-      - key: ALLOWED_USERS
-        sync: false
       - key: MAX_FILE_SIZE_MB
         value: "4096"
+      - key: MAX_PARTS
+        value: "20"
