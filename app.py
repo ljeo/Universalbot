@@ -8,7 +8,7 @@ import aiohttp, requests, rarfile
 from aiohttp import web
 from bs4 import BeautifulSoup
 from pyrogram import Client, filters, idle
-from pyrogram.types import Message
+from pyrogram.types import Message, BotCommand
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("Universalbot")
@@ -27,6 +27,8 @@ if not TOKEN or not API_ID or not API_HASH: raise RuntimeError("Configura BOT_TO
 bot=Client("universalbot",api_id=API_ID,api_hash=API_HASH,bot_token=TOKEN)
 locks={}
 welcome=None
+WELCOME_DIR=Path("welcome_media")
+WELCOME_DIR.mkdir(parents=True, exist_ok=True)
 progress_times={}
 progress_lock=threading.Lock()
 URL_RE=re.compile(r"https?://[^\s<>]+",re.I)
@@ -286,19 +288,32 @@ async def id_cmd(_,m):
 @bot.on_message(filters.command("setwelcome"))
 async def setwelcome(_,m):
     global welcome
-    if not OWNER or not m.from_user or m.from_user.id!=OWNER: return await m.reply_text("Comando reservado al propietario.")
+    if not OWNER or not m.from_user or m.from_user.id!=OWNER:
+        return await m.reply_text("⛔ Comando reservado al propietario.")
     media=m.reply_to_message
-    if not media or not (media.photo or media.animation or media.video): return await m.reply_text("Responde a una foto, GIF o vídeo con /setwelcome.")
-    saved=await bot.download_media(media,file_name="welcome_media/welcome")
-    if not saved: return await m.reply_text("No pude guardar el archivo.")
-    welcome=saved; await m.reply_text("✅ Bienvenida actualizada.")
+    if not media or not (media.photo or media.animation or media.video):
+        return await m.reply_text("Responde directamente a una foto, GIF o vídeo con /setwelcome.")
+    try:
+        for old_file in WELCOME_DIR.glob("welcome*"):
+            old_file.unlink(missing_ok=True)
+        saved=await bot.download_media(media,file_name=str(WELCOME_DIR / "welcome"))
+        if not saved:
+            return await m.reply_text("❌ No pude guardar el archivo de bienvenida.")
+        welcome=saved
+        await m.reply_text("✅ Bienvenida configurada. Se mostrará al usar /start.")
+    except Exception:
+        log.exception("No se pudo guardar la bienvenida")
+        await m.reply_text("❌ Ocurrió un error al guardar la bienvenida.")
 
 @bot.on_message(filters.command("clearwelcome"))
 async def clearwelcome(_,m):
     global welcome
-    if not OWNER or not m.from_user or m.from_user.id!=OWNER: return await m.reply_text("Comando reservado al propietario.")
-    if welcome: Path(welcome).unlink(missing_ok=True)
-    welcome=None; await m.reply_text("✅ Bienvenida eliminada.")
+    if not OWNER or not m.from_user or m.from_user.id!=OWNER:
+        return await m.reply_text("⛔ Comando reservado al propietario.")
+    for old_file in WELCOME_DIR.glob("welcome*"):
+        old_file.unlink(missing_ok=True)
+    welcome=None
+    await m.reply_text("✅ Bienvenida eliminada.")
 
 @bot.on_message(filters.text & ~filters.command(["start","help","id","setwelcome","clearwelcome"]))
 async def download(_,m):
@@ -347,7 +362,16 @@ async def health_server():
 async def main():
     runner=await health_server()
     try:
-        await bot.start(); log.info("Universalbot iniciado."); await idle()
+        await bot.start()
+        await bot.set_bot_commands([
+            BotCommand("start", "Iniciar el bot"),
+            BotCommand("help", "Ver ayuda y funciones"),
+            BotCommand("id", "Mostrar tu ID de Telegram"),
+            BotCommand("setwelcome", "Configurar bienvenida (solo propietario)"),
+            BotCommand("clearwelcome", "Eliminar bienvenida (solo propietario)")
+        ])
+        log.info("Universalbot iniciado. OWNER_ID=%s", OWNER if OWNER else "NO CONFIGURADO")
+        await idle()
     finally:
         await bot.stop(); await runner.cleanup()
 
