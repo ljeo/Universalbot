@@ -6,14 +6,3 @@ services:
     buildCommand: apt-get update && apt-get install -y ffmpeg curl && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh && pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /
-    envVars:
-      - key: BOT_TOKEN
-        sync: false
-      - key: API_ID
-        sync: false
-      - key: API_HASH
-        sync: false
-      - key: MAX_FILE_SIZE_MB
-        value: "1900"
-      - key: SEND_TIMEOUT_SECONDS
-        value: "1800"
