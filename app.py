@@ -229,6 +229,13 @@ async def run_download(message, url, status):
     except Exception as exc:
         log.exception("Error descargando enlace para %s", key)
         detail = str(exc).strip() or "Error desconocido."
+        if "Sign in to confirm you’re not a bot" in detail or "Sign in to confirm you are not a bot" in detail:
+            detail = (
+                "YouTube está bloqueando las solicitudes de este servidor. Deno y un extractor "
+                "actualizado ayudan con los cambios de YouTube, pero no eliminan los bloqueos por IP. "
+                "Si sigue ocurriendo, puedes configurar cookies privadas en Render mediante "
+                "YOUTUBE_COOKIES_FILE; aun así, YouTube puede rechazar la IP del servidor."
+            )
         await safe_edit(status, "❌ No se pudo descargar ese enlace.\n" + html.escape(detail[:1200]))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
