@@ -1,50 +1,50 @@
 # Universalbot — descargador por enlaces
 
-Bot de Telegram que recibe enlaces HTTP(S) de páginas compatibles con yt-dlp, descarga un vídeo público y lo devuelve como vídeo de Telegram.
+Bot de Telegram que identifica el tipo de enlace y descarga vídeos públicos que tengas derecho a guardar. Los entrega como vídeo de Telegram.
 
 ## Uso
 
 1. Abre el bot y envía `/start`.
-2. Pega el enlace de un episodio o vídeo de una página compatible.
-3. Espera a que se descargue y se prepare el archivo.
-4. El bot enviará el vídeo en el chat.
+2. Pega un enlace de vídeo de una página compatible.
+3. El bot elige entre descarga directa o un extractor de yt-dlp.
+4. Recibes el archivo como vídeo en el chat.
 
 Comandos: `/start`, `/ayuda`, `/cancelar`.
 
-## Compatibilidad y límites
+## Enrutamiento de fuentes
 
-- Usa yt-dlp, sus extractores y los componentes EJS para los retos JavaScript de YouTube; no todas las páginas ni todos los enlaces funcionan.
-- El servicio instala Deno como runtime JavaScript para mejorar la extracción de YouTube.
-- YouTube puede bloquear IPs de servidores en la nube. Deno y una versión reciente de yt-dlp no garantizan que YouTube permita la descarga.
-- Está pensado para contenido accesible públicamente y que tengas derecho a descargar.
-- No evita DRM, suscripciones, inicios de sesión ni otros controles de acceso.
-- FFmpeg se instala en Render para combinar audio y vídeo cuando hace falta.
-- El tamaño máximo predeterminado es 1900 MB por vídeo, pero los límites de Telegram, el almacenamiento efímero y los recursos del plan gratuito de Render pueden ser insuficientes incluso para vídeos de 1 GB. Para archivos grandes puede hacer falta un plan con más disco y memoria.
-- En Render Free el disco es efímero; los archivos temporales se borran al terminar y también pueden perderse al reiniciar.
-- Una descarga a gran tamaño puede agotar el espacio o el tiempo disponible en el servicio gratuito.
+- `source_router.py` identifica enlaces directos y enruta páginas públicas a su extractor correspondiente.
+- `public_extractors.py` resuelve archivos de vídeo públicos de Wikimedia Commons (API pública de MediaWiki) e Internet Archive (endpoint público de metadatos), sin credenciales.
+- Los enlaces de YouTube y Crunchyroll se rechazan expresamente; no forman parte de este bot.
+- No se integran extractores de sitios que requieran eludir DRM, suscripciones, inicios de sesión, CAPTCHA o controles de acceso.
+- Para otras páginas públicas compatibles se usa yt-dlp como extractor genérico. La compatibilidad depende de sus extractores y puede cambiar. Consulta [la lista oficial de extractores](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
+- No se requiere una API key externa para el enrutamiento básico ni para yt-dlp. AniWorld-Downloader incluye una API JSON opcional para controlar su propia aplicación; no hace falta para nuestro bot y no la vamos a desplegar.
+- Se incorpora una arquitectura de extractores modulares inspirada en la separación por fuentes. No se copian extractores de AniWorld/SerienStream ni de hosters de terceros. Solo se procesan archivos públicos cuando tienes permiso para descargarlos.
+- No se requiere una API key para Wikimedia Commons ni Internet Archive: ambos resolvers consultan endpoints públicos.
+- FFmpeg prepara/combina audio y vídeo cuando hace falta.
+
+## Límites
+
+- El tamaño máximo predeterminado es 1900 MB por vídeo.
+- Los límites de Telegram, el almacenamiento efímero y los recursos de Render Free pueden impedir procesar archivos grandes.
+- Render Free utiliza almacenamiento efímero; los archivos temporales se borran al terminar y también pueden perderse al reiniciar.
+- No todas las páginas son compatibles. Un error HTTP 403 significa que el servidor no autorizó esa descarga; el bot no intenta saltarse esa restricción.
+- Usa únicamente enlaces y contenido que tengas derecho a descargar.
 
 ## Render
 
-El archivo `render.yaml` instala FFmpeg, instala las dependencias y ejecuta `python app.py`.
-
 Variables obligatorias:
-- `BOT_TOKEN`: token creado con @BotFather.
-- `API_ID`: API ID de Telegram.
-- `API_HASH`: API Hash de Telegram.
+- `BOT_TOKEN`
+- `API_ID`
+- `API_HASH`
 
 Variables opcionales:
 - `MAX_FILE_SIZE_MB`: límite por vídeo en MB (1900 por defecto).
 - `SEND_TIMEOUT_SECONDS`: tiempo máximo de envío (1800 por defecto).
-- `YOUTUBE_COOKIES_FILE`: ruta opcional al archivo de cookies de YouTube montado como Secret File en Render (por ejemplo, `/etc/secrets/youtube_cookies.txt`). Déjalo sin configurar si no vas a usar cookies.
 - `PORT`: puerto del health check (Render lo proporciona automáticamente).
 
-### Cookies opcionales de YouTube en Render
+El despliegue instala las dependencias Python y ejecuta `python app.py`. No instala Deno ni necesita cookies de YouTube.
 
-1. Exporta las cookies de YouTube en formato Netscape desde tu propio navegador, solo si decides usar una sesión autenticada.
-2. En Render, abre el servicio `universalbot` y añade el archivo desde **Secret Files**, por ejemplo con el nombre `youtube_cookies.txt`.
-3. Configura la variable `YOUTUBE_COOKIES_FILE` con la ruta exacta que Render muestra para ese archivo, por ejemplo `/etc/secrets/youtube_cookies.txt`.
-4. Guarda los cambios y despliega de nuevo.
+## Pruebas
 
-Las cookies equivalen a una sesión iniciada: no las compartas, no las subas a GitHub y revoca la sesión si sospechas que se han filtrado. Incluso con cookies, YouTube puede seguir bloqueando la IP de Render. No se recomienda usar una cuenta que contenga información sensible.
-
-No publiques tokens ni cookies en el repositorio, en incidencias ni en el chat.
+Ejecuta `python -m unittest discover -s tests -v` para probar el enrutamiento sin acceder a páginas externas.

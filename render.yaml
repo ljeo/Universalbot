@@ -3,6 +3,6 @@ services:
     name: Universalbot
     runtime: python
     plan: free
-    buildCommand: curl -fsSL https://deno.land/install.sh | DENO_INSTALL=$HOME/.deno sh && pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /

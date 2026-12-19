@@ -11,10 +11,6 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Deno is installed in the Render user home (no system-wide writes required).
-DENO_BIN = Path.home() / ".deno" / "bin"
-os.environ["PATH"] = str(DENO_BIN) + os.pathsep + os.environ.get("PATH", "")
-
 import aiohttp
 import imageio_ffmpeg
 from aiohttp import web
@@ -22,6 +18,8 @@ from pyrogram import Client, filters, idle
 from pyrogram.types import BotCommand
 from pyrogram.handlers import MessageHandler
 from yt_dlp import YoutubeDL
+from source_router import DIRECT_VIDEO_EXTENSIONS, resolve_source
+from public_extractors import resolve_public_video_url
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -35,7 +33,6 @@ API_HASH = os.getenv("API_HASH", "").strip()
 MAX_FILE_SIZE_MB = max(50, int(os.getenv("MAX_FILE_SIZE_MB", "1900")))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 SEND_TIMEOUT = max(120, int(os.getenv("SEND_TIMEOUT_SECONDS", "1800")))
-YOUTUBE_COOKIES_FILE = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
 
 if not TOKEN or not API_ID or not API_HASH:
     raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
@@ -109,10 +106,6 @@ def download_video(url, folder, loop, status):
 
     options = {
         "format": "bv*+ba/b",
-        # YouTube now relies on JavaScript challenges; Deno and yt-dlp-ejs
-        # are installed by the Render build. Cookies are optional and must
-        # be mounted as a private Render Secret File, never committed.
-        "js_runtimes": {"deno": {}},
         # Use the FFmpeg binary bundled by imageio-ffmpeg; no apt-get required.
         "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
         "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
@@ -129,21 +122,6 @@ def download_video(url, folder, loop, status):
         "fragment_retries": 3,
         "overwrites": False,
     }
-    if YOUTUBE_COOKIES_FILE:
-        cookie_path = Path(YOUTUBE_COOKIES_FILE)
-        if not cookie_path.is_file():
-            raise RuntimeError(
-                "YOUTUBE_COOKIES_FILE está configurado, pero no existe el archivo secreto en Render."
-            )
-        # Render Secret Files are read-only. yt-dlp may rewrite its cookie jar,
-        # so give it a private writable copy inside this job's temporary folder.
-        writable_cookie_path = folder / "youtube_cookies.txt"
-        shutil.copyfile(cookie_path, writable_cookie_path)
-        try:
-            writable_cookie_path.chmod(0o600)
-        except OSError:
-            pass
-        options["cookiefile"] = str(writable_cookie_path)
     with YoutubeDL(options) as ydl:
         code = ydl.download([url])
     if code:
@@ -165,8 +143,7 @@ async def download_direct_video(url, folder, status):
     """Download a public direct video URL without passing it through yt-dlp."""
     parsed = urlsplit(url)
     suffix = Path(parsed.path).suffix.lower()
-    allowed = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpeg", ".mpg"}
-    if suffix not in allowed:
+    if suffix not in DIRECT_VIDEO_EXTENSIONS:
         raise ValueError("El enlace no parece ser un archivo de vídeo directo.")
 
     target = Path(folder) / ("video" + suffix)
@@ -222,9 +199,16 @@ async def run_download(message, url, status):
     try:
         await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
         await validate_url(url)
-        parsed = urlsplit(url)
-        direct_video_exts = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpeg", ".mpg"}
-        if Path(parsed.path).suffix.lower() in direct_video_exts:
+        source_type = resolve_source(url)
+        if source_type in {"wikimedia", "archive"}:
+            await safe_edit(status, "🔎 Buscando el archivo público en la biblioteca…")
+            resolved_url = await resolve_public_video_url(url)
+            if not resolved_url:
+                raise RuntimeError("No se pudo resolver el vídeo público de esa página.")
+            # Validate the final host too, not only the submitted page URL.
+            await validate_url(resolved_url)
+            video = await download_direct_video(resolved_url, folder, status)
+        elif source_type == "direct":
             video = await download_direct_video(url, folder, status)
         else:
             loop = asyncio.get_running_loop()
@@ -244,13 +228,6 @@ async def run_download(message, url, status):
     except Exception as exc:
         log.exception("Error descargando enlace para %s", key)
         detail = str(exc).strip() or "Error desconocido."
-        if "not a bot" in detail.lower() and ("youtube" in detail.lower() or "sign in to confirm" in detail.lower()):
-            detail = (
-                "YouTube está bloqueando las solicitudes de este servidor. Deno y un extractor "
-                "actualizado ayudan con los cambios de YouTube, pero no eliminan los bloqueos por IP. "
-                "Si sigue ocurriendo, puedes configurar cookies privadas en Render mediante "
-                "YOUTUBE_COOKIES_FILE; aun así, YouTube puede rechazar la IP del servidor."
-            )
         await safe_edit(status, "❌ No se pudo descargar ese enlace.\n" + html.escape(detail[:1200]))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -259,7 +236,7 @@ async def run_download(message, url, status):
 
 async def start(_, message):
     await message.reply_text(
-        "🍥 **Bot descargador de anime y vídeo**\n\n"
+        "🍥 **Bot descargador de vídeo**\n\n"
         "Envíame el enlace de un episodio o vídeo de una página compatible y trataré de descargarlo "
         "para enviártelo aquí como vídeo.\n\n"
         "Usa /ayuda para ver cómo funciona."
