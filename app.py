@@ -260,17 +260,35 @@ async def run_download(message, url, status):
                 video = await asyncio.to_thread(download_video, url, folder, loop, status)
             except Exception as extractor_error:
                 error_text = str(extractor_error).lower()
-                manual_url = None
-                if "403" in error_text or "cloudflare" in error_text or "captcha" in error_text:
-                    manual_url = await try_manual_verification(message, url, status)
-                if manual_url:
-                    await validate_url(manual_url)
-                    video = await download_direct_video(manual_url, folder, status)
-                else:
+                video = None
+
+                # OK.ru sometimes serves its player through the public embed URL
+                # even when the regular video page cannot expose player metadata.
+                parsed_url = urlsplit(url)
+                host = (parsed_url.hostname or "").lower()
+                ok_match = re.search(r"/video/(\d+)", parsed_url.path)
+                is_ok_host = host == "ok.ru" or host.endswith(".ok.ru") or host == "odnoklassniki.ru" or host.endswith(".odnoklassniki.ru")
+                player_error = "extract player" in error_text or "extraer el reproductor" in error_text
+                if is_ok_host and ok_match and player_error:
+                    embed_url = f"https://ok.ru/videoembed/{ok_match.group(1)}"
                     try:
-                        video = await download_direct_video(url, folder, status)
-                    except Exception:
-                        raise extractor_error
+                        await safe_edit(status, "🔁 La página principal de OK.ru falló. Probando su reproductor público alternativo…")
+                        video = await asyncio.to_thread(download_video, embed_url, folder, loop, status)
+                    except Exception as embed_error:
+                        log.warning("Falló también la ruta pública de inserción de OK.ru: %s", embed_error)
+
+                if video is None:
+                    manual_url = None
+                    if "403" in error_text or "cloudflare" in error_text or "captcha" in error_text:
+                        manual_url = await try_manual_verification(message, url, status)
+                    if manual_url:
+                        await validate_url(manual_url)
+                        video = await download_direct_video(manual_url, folder, status)
+                    else:
+                        try:
+                            video = await download_direct_video(url, folder, status)
+                        except Exception:
+                            raise extractor_error
         await safe_edit(status, "🛠️ Preparando miniatura y duración…")
         try:
             thumbnail, duration, width, height = await asyncio.to_thread(
