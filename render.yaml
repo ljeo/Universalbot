@@ -3,6 +3,6 @@ services:
     name: Universalbot
     runtime: python
     plan: free
-    buildCommand: apt-get update && apt-get install -y ffmpeg curl && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh && pip install -r requirements.txt
+    buildCommand: curl -fsSL https://deno.land/install.sh | DENO_INSTALL=$HOME/.deno sh && pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /
