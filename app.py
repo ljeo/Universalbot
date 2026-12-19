@@ -220,12 +220,12 @@ def prepare_video_metadata(video, folder):
     ]
     result = subprocess.run(command, capture_output=True, text=True, timeout=90)
     diagnostic = (result.stderr or "") + (result.stdout or "")
-    duration_match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", diagnostic)
+    duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", diagnostic)
     duration = 0
     if duration_match:
         hours, minutes, seconds = duration_match.groups()
         duration = int(round(int(hours) * 3600 + int(minutes) * 60 + float(seconds)))
-    size_match = re.search(r"Video:.*?(\\d{2,5})x(\\d{2,5})", diagnostic, re.S)
+    size_match = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", diagnostic, re.S)
     width, height = (int(size_match.group(1)), int(size_match.group(2))) if size_match else (None, None)
     if not thumbnail.exists() or thumbnail.stat().st_size == 0:
         retry = [
@@ -263,9 +263,13 @@ async def run_download(message, url, status):
                 except Exception:
                     raise extractor_error
         await safe_edit(status, "🛠️ Preparando miniatura y duración…")
-        thumbnail, duration, width, height = await asyncio.to_thread(
-            prepare_video_metadata, video, folder
-        )
+        try:
+            thumbnail, duration, width, height = await asyncio.to_thread(
+                prepare_video_metadata, video, folder
+            )
+        except Exception:
+            log.exception("No se pudo generar la miniatura o leer los metadatos del vídeo")
+            thumbnail, duration, width, height = None, 0, None, None
         await safe_edit(status, "✅ Descarga terminada. Enviando el vídeo a Telegram…")
         await asyncio.wait_for(
             message.reply_video(
