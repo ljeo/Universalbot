@@ -192,8 +192,7 @@ async def cancel_cmd(_, message):
     key = user_key(message)
     task = active_jobs.get(key)
     if task and not task.done():
-        task.cancel()
-        await message.reply_text("🛑 Se solicitó cancelar la descarga.")
+        await message.reply_text("⏳ La descarga ya está en marcha. Por seguridad, espera a que termine antes de iniciar otra.")
     else:
         await message.reply_text("No tienes ninguna descarga activa.")
 
