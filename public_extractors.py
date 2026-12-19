@@ -53,7 +53,7 @@ async def _commons_video(url: str, session: aiohttp.ClientSession) -> str:
             media_url = info.get("url", "")
             ext = "." + media_url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
             mime = (info.get("mime") or "").lower()
-            if ext in VIDEO_EXTENSIONS and (mime.startswith("video/") or ext):
+            if ext in VIDEO_EXTENSIONS:
                 return media_url
     raise RuntimeError("Wikimedia Commons no ofrece un archivo de vídeo descargable en esa página.")
 
