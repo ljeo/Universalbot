@@ -1,142 +1,240 @@
-import asyncio, html, logging, mimetypes, os, re, shutil, subprocess, tempfile, threading, time, zipfile
-
-# Pyrogram 2.0 expects a current event loop during import (Python 3.14 no longer creates one automatically).
-asyncio.set_event_loop(asyncio.new_event_loop())
+import asyncio
+import html
+import json
+import logging
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import zipfile
 from pathlib import Path
 from urllib.parse import unquote
-import aiohttp, rarfile
+
+# Pyrogram 2.0 puede requerir un event loop activo durante el import en Python 3.14.
+asyncio.set_event_loop(asyncio.new_event_loop())
+
+import aiohttp
+import rarfile
 from aiohttp import web
 from pydownloader.downloader import Downloader
 from pyrogram import Client, filters, idle
-from pyrogram.types import Message, BotCommand
+from pyrogram.types import BotCommand, Message
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"), format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(message)s",
+)
 log = logging.getLogger("Universalbot")
-TOKEN=os.getenv("BOT_TOKEN","").strip()
-API_ID=int(os.getenv("API_ID","0") or 0)
-API_HASH=os.getenv("API_HASH","").strip()
-LIMIT_MB=max(1,int(os.getenv("MAX_FILE_SIZE_MB","4096")))
-LIMIT=LIMIT_MB*1024*1024
-SEND_TIMEOUT_SECONDS=max(60,int(os.getenv("SEND_TIMEOUT_SECONDS","1200")))
-EXTRACT_LIMIT=min(LIMIT*2,8*1024**3)
-OWNER=int(os.getenv("OWNER_ID","0") or 0)
+
+TOKEN = os.getenv("BOT_TOKEN", "").strip()
+API_ID = int(os.getenv("API_ID", "0") or 0)
+API_HASH = os.getenv("API_HASH", "").strip()
+LIMIT_MB = max(1, int(os.getenv("MAX_FILE_SIZE_MB", "4096")))
+LIMIT = LIMIT_MB * 1024 * 1024
+SEND_TIMEOUT_SECONDS = max(60, int(os.getenv("SEND_TIMEOUT_SECONDS", "1200")))
+EXTRACT_LIMIT = min(LIMIT * 2, 8 * 1024**3)
+
+OWNER = int(os.getenv("OWNER_ID", "0") or 0)
 if not OWNER:
-    ids=[x.strip() for x in os.getenv("ALLOWED_USERS","").split(",") if x.strip().isdigit()]
-    OWNER=int(ids[0]) if ids else 0
-if not TOKEN or not API_ID or not API_HASH: raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
-bot=Client("universalbot",api_id=API_ID,api_hash=API_HASH,bot_token=TOKEN)
-locks={}
-welcome=None
-WELCOME_DIR=Path("welcome_media")
+    ids = [
+        x.strip()
+        for x in os.getenv("ALLOWED_USERS", "").split(",")
+        if x.strip().isdigit()
+    ]
+    OWNER = int(ids[0]) if ids else 0
+
+if not TOKEN or not API_ID or not API_HASH:
+    raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
+
+bot = Client(
+    "universalbot",
+    api_id=API_ID,
+    api_hash=API_HASH,
+    bot_token=TOKEN,
+)
+
+locks = {}
+welcome = None
+WELCOME_DIR = Path("welcome_media")
 WELCOME_DIR.mkdir(parents=True, exist_ok=True)
-progress_times={}
-progress_lock=threading.Lock()
-URL_RE=re.compile(r"https?://[^\s<>]+",re.I)
+progress_times = {}
+progress_lock = threading.Lock()
+URL_RE = re.compile(r"https?://[^\s<>]+", re.I)
+
 
 def clean_name(value):
-    name=Path(unquote(str(value or "archivo")).replace("\\","/")).name
-    return (re.sub(r"[^\w.() -]+","_",name,flags=re.UNICODE).strip(" .")[:180] or "archivo")
+    name = Path(unquote(str(value or "archivo")).replace("\\", "/")).name
+    return (
+        re.sub(r"[^\w.() -]+", "_", name, flags=re.UNICODE).strip(" .")[:180]
+        or "archivo"
+    )
+
 
 def guard(size):
-    if size and size>LIMIT: raise ValueError(f"Archivo mayor al límite configurado ({LIMIT_MB} MB).")
+    if size and size > LIMIT:
+        raise ValueError(f"Archivo mayor al límite configurado ({LIMIT_MB} MB).")
 
-async def _edit_progress_message(msg,text):
+
+async def _edit_progress_message(msg, text):
     try:
         await msg.edit_text(text)
     except Exception:
-        log.debug("No se pudo actualizar el progreso",exc_info=True)
+        log.debug("No se pudo actualizar el progreso", exc_info=True)
 
-def update_progress(loop,msg,done,total):
-    key=(msg.chat.id,msg.id); now=time.monotonic()
+
+def update_progress(loop, msg, done, total):
+    key = (msg.chat.id, msg.id)
+    now = time.monotonic()
     with progress_lock:
-        if now-progress_times.get(key,0)<4: return
-        progress_times[key]=now
-    text=f"⬇️ Descargando {min(100,int(done*100/total))}% ({done//1048576}/{total//1048576} MB)" if total else f"⬇️ Descargando {done//1048576} MB"
-    try:
-        asyncio.run_coroutine_threadsafe(_edit_progress_message(msg,text),loop)
-    except Exception:
-        log.debug("No se pudo programar la actualización del progreso",exc_info=True)
+        if now - progress_times.get(key, 0) < 4:
+            return
+        progress_times[key] = now
 
-def http_download(url,folder,progress):
+    if total:
+        text = (
+            f"⬇️ Descargando {min(100, int(done * 100 / total))}% "
+            f"({done // 1048576}/{total // 1048576} MB)"
+        )
+    else:
+        text = f"⬇️ Descargando {done // 1048576} MB"
+
+    try:
+        asyncio.run_coroutine_threadsafe(_edit_progress_message(msg, text), loop)
+    except Exception:
+        log.debug("No se pudo programar la actualización del progreso", exc_info=True)
+
+
+def http_download(url, folder, progress):
     # Ejecuta el flujo Downloader de Pyro.DL en un hilo de trabajo para
     # mantener libre el event loop principal de Pyrogram.
-    downloader=Downloader(destpath=str(folder)+os.sep,max_size=LIMIT)
+    downloader = Downloader(destpath=str(folder) + os.sep, max_size=LIMIT)
 
-    async def pyro_progress(_downloader,filename,current,total,speed,args):
+    async def pyro_progress(_downloader, filename, current, total, speed, args):
         if progress:
-            progress(current,total)
+            progress(current, total)
 
-    result=asyncio.run(downloader.download_url(url,progressfunc=pyro_progress))
+    result = asyncio.run(downloader.download_url(url, progressfunc=pyro_progress))
     if not result:
         raise RuntimeError("Pyro.DL no pudo obtener el archivo desde ese enlace.")
     return Path(result)
 
+
 def safe_member(name):
-    p=Path(name.replace("\\","/"))
-    if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]): raise ValueError("Ruta no segura dentro del comprimido.")
+    p = Path(name.replace("\\", "/"))
+    if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
+        raise ValueError("Ruta no segura dentro del comprimido.")
     return p
 
-def extract_archive(archive,folder,password):
-    dest=Path(folder)/"extraido"; dest.mkdir(exist_ok=True); total=0; output=[]
-    if archive.suffix.lower()==".zip":
+
+def extract_archive(archive, folder, password):
+    dest = Path(folder) / "extraido"
+    dest.mkdir(exist_ok=True)
+    total = 0
+    output = []
+
+    if archive.suffix.lower() == ".zip":
         with zipfile.ZipFile(archive) as z:
-            infos=z.infolist()
-            if len(infos)>500: raise ValueError("ZIP con demasiados archivos.")
+            infos = z.infolist()
+            if len(infos) > 500:
+                raise ValueError("ZIP con demasiados archivos.")
             for i in infos:
                 safe_member(i.filename)
-                if ((i.external_attr>>16)&0o170000)==0o120000: raise ValueError("No se permiten enlaces simbólicos.")
-                total+=i.file_size
-                if total>EXTRACT_LIMIT: raise ValueError("Contenido descomprimido demasiado grande.")
+                if ((i.external_attr >> 16) & 0o170000) == 0o120000:
+                    raise ValueError("No se permiten enlaces simbólicos.")
+                total += i.file_size
+                if total > EXTRACT_LIMIT:
+                    raise ValueError("Contenido descomprimido demasiado grande.")
             for i in infos:
-                if i.is_dir(): continue
-                try: z.extract(i,dest,pwd=password.encode() if password else None)
-                except RuntimeError as e: raise ValueError("Contraseña ZIP incorrecta o necesaria.") from e
-                p=dest/safe_member(i.filename)
-                if p.is_file(): output.append(p)
-    elif archive.suffix.lower()==".rar":
+                if i.is_dir():
+                    continue
+                try:
+                    z.extract(i, dest, pwd=password.encode() if password else None)
+                except RuntimeError as e:
+                    raise ValueError("Contraseña ZIP incorrecta o necesaria.") from e
+                p = dest / safe_member(i.filename)
+                if p.is_file():
+                    output.append(p)
+    elif archive.suffix.lower() == ".rar":
         with rarfile.RarFile(archive) as z:
-            infos=z.infolist()
-            if len(infos)>500: raise ValueError("RAR con demasiados archivos.")
+            infos = z.infolist()
+            if len(infos) > 500:
+                raise ValueError("RAR con demasiados archivos.")
             for i in infos:
                 safe_member(i.filename)
-                if getattr(i,"is_symlink",lambda:False)(): raise ValueError("No se permiten enlaces simbólicos en RAR.")
-                total+=i.file_size
-                if total>EXTRACT_LIMIT: raise ValueError("Contenido descomprimido demasiado grande.")
+                if getattr(i, "is_symlink", lambda: False)():
+                    raise ValueError("No se permiten enlaces simbólicos en RAR.")
+                total += i.file_size
+                if total > EXTRACT_LIMIT:
+                    raise ValueError("Contenido descomprimido demasiado grande.")
             for i in infos:
-                if i.isdir(): continue
-                try: z.extract(i,path=dest,pwd=password)
-                except rarfile.RarWrongPassword as e: raise ValueError("Contraseña RAR incorrecta.") from e
-                p=dest/safe_member(i.filename)
-                if p.is_file(): output.append(p)
+                if i.isdir():
+                    continue
+                try:
+                    z.extract(i, path=dest, pwd=password)
+                except rarfile.RarWrongPassword as e:
+                    raise ValueError("Contraseña RAR incorrecta.") from e
+                p = dest / safe_member(i.filename)
+                if p.is_file():
+                    output.append(p)
     return output
+
 
 def get_video_metadata(path):
     """Obtiene duración/dimensiones y crea una miniatura JPEG compatible con Telegram."""
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height:format=duration",
-         "-of", "json", str(path)],
-        capture_output=True, text=True, timeout=30
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     if probe.returncode != 0:
         raise RuntimeError("No se pudieron leer los metadatos del vídeo con ffprobe.")
-    import json
+
     data = json.loads(probe.stdout or "{}")
     streams = data.get("streams") or []
     if not streams:
         raise RuntimeError("El archivo no contiene una pista de vídeo válida.")
+
     width = int(streams[0].get("width") or 0)
     height = int(streams[0].get("height") or 0)
     duration = max(1, int(float((data.get("format") or {}).get("duration") or 0)))
     if not width or not height:
         raise RuntimeError("El vídeo no tiene dimensiones válidas.")
+
     thumb = path.with_name(path.stem + "_thumb.jpg")
     seek = max(0, min(duration - 1, 1))
     result = subprocess.run(
-        ["ffmpeg", "-y", "-ss", str(seek), "-i", str(path),
-         "-frames:v", "1", "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
-         "-q:v", "5", str(thumb)],
-        capture_output=True, timeout=45
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(seek),
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:320:force_original_aspect_ratio=decrease",
+            "-q:v",
+            "5",
+            str(thumb),
+        ],
+        capture_output=True,
+        timeout=45,
     )
     if result.returncode != 0 or not thumb.exists() or thumb.stat().st_size == 0:
         thumb.unlink(missing_ok=True)
@@ -147,148 +245,233 @@ def get_video_metadata(path):
     return duration, width, height, thumb
 
 
-async def send_file(message,path,status):
-    p=Path(path); mime=mimetypes.guess_type(p.name)[0] or ""
-    last_report=0.0
-    async def upload_progress(current,total):
+async def send_file(message, path, status):
+    p = Path(path)
+    mime = mimetypes.guess_type(p.name)[0] or ""
+    last_report = 0.0
+
+    async def upload_progress(current, total):
         nonlocal last_report
-        now=time.monotonic()
-        if now-last_report<8 and current<total:
+        now = time.monotonic()
+        if now - last_report < 8 and current < total:
             return
-        last_report=now
-        percent=min(100,int(current*100/total)) if total else 0
-        text=f"📤 Enviando a Telegram: {percent}% ({current//1048576}/{(total or 0)//1048576} MB)"
+        last_report = now
+        percent = min(100, int(current * 100 / total)) if total else 0
+        text = (
+            f"📤 Enviando a Telegram: {percent}% "
+            f"({current // 1048576}/{(total or 0) // 1048576} MB)"
+        )
         try:
             await status.edit_text(text)
         except Exception:
-            log.debug("No se pudo actualizar el progreso de envío",exc_info=True)
+            log.debug("No se pudo actualizar el progreso de envío", exc_info=True)
+
     async def send():
-        if mime.startswith("video/") and p.stat().st_size<2*1024**3:
-            duration, width, height, thumb = await asyncio.to_thread(get_video_metadata, p)
+        if mime.startswith("video/") and p.stat().st_size < 2 * 1024**3:
+            duration, width, height, thumb = await asyncio.to_thread(
+                get_video_metadata, p
+            )
             try:
                 return await message.reply_video(
-                    str(p), caption=html.escape(p.name), duration=duration,
-                    width=width, height=height, thumb=str(thumb),
-                    supports_streaming=True, progress=upload_progress
+                    str(p),
+                    caption=html.escape(p.name),
+                    duration=duration,
+                    width=width,
+                    height=height,
+                    thumb=str(thumb),
+                    supports_streaming=True,
+                    progress=upload_progress,
                 )
             finally:
                 thumb.unlink(missing_ok=True)
-        return await message.reply_document(str(p),caption=html.escape(p.name),progress=upload_progress)
+        return await message.reply_document(
+            str(p), caption=html.escape(p.name), progress=upload_progress
+        )
+
     try:
-        await asyncio.wait_for(send(),timeout=SEND_TIMEOUT_SECONDS)
+        await asyncio.wait_for(send(), timeout=SEND_TIMEOUT_SECONDS)
     except asyncio.TimeoutError as exc:
-        raise TimeoutError(f"Telegram tardó demasiado en recibir el archivo. Se canceló el envío tras {SEND_TIMEOUT_SECONDS//60} minutos; inténtalo de nuevo.") from exc
+        raise TimeoutError(
+            "Telegram tardó demasiado en recibir el archivo. Se canceló el envío tras "
+            f"{SEND_TIMEOUT_SECONDS // 60} minutos; inténtalo de nuevo."
+        ) from exc
+
 
 @bot.on_message(filters.command("start"))
-async def start(_,m):
-    greeting="¡Hola! 👋\\nEnvíame un enlace de MediaFire, Google Drive o HTTP/HTTPS. Usa /help para más información."
+async def start(_, m):
+    greeting = (
+        "¡Hola! 👋\n"
+        "Envíame un enlace de MediaFire, Google Drive o HTTP/HTTPS. "
+        "Usa /help para más información."
+    )
     if welcome and Path(welcome).exists():
         try:
-            if welcome.lower().endswith((".gif",".mp4")): await m.reply_animation(welcome,caption=greeting)
-            else: await m.reply_photo(welcome,caption=greeting)
+            if welcome.lower().endswith((".gif", ".mp4")):
+                await m.reply_animation(welcome, caption=greeting)
+            else:
+                await m.reply_photo(welcome, caption=greeting)
             return
-        except Exception: log.exception("No se pudo enviar bienvenida multimedia")
+        except Exception:
+            log.exception("No se pudo enviar bienvenida multimedia")
     await m.reply_text(greeting)
 
+
 @bot.on_message(filters.command("help"))
-async def help_cmd(_,m):
-    await m.reply_text("📥 Universalbot\\n\\nEnvía un enlace público de MediaFire, Google Drive o HTTP/HTTPS. Extrae ZIP/RAR. Para archivos con contraseña, escribe URL | contraseña.\\n\\nComandos: /start, /help, /id, /setwelcome, /clearwelcome. Descargas abiertas a todos; solo el propietario configura la bienvenida.")
+async def help_cmd(_, m):
+    await m.reply_text(
+        "📥 Universalbot\n\n"
+        "Envía un enlace público de MediaFire, Google Drive o HTTP/HTTPS. "
+        "Extrae ZIP/RAR. Para archivos con contraseña, escribe URL | contraseña.\n\n"
+        "Comandos: /start, /help, /id, /setwelcome, /clearwelcome. "
+        "Descargas abiertas a todos; solo el propietario configura la bienvenida."
+    )
+
 
 @bot.on_message(filters.command("id"))
-async def id_cmd(_,m):
+async def id_cmd(_, m):
     await m.reply_text(f"Tu ID: {m.from_user.id if m.from_user else m.chat.id}")
 
+
 @bot.on_message(filters.command("setwelcome"))
-async def setwelcome(_,m):
+async def setwelcome(_, m):
     global welcome
-    if not OWNER or not m.from_user or m.from_user.id!=OWNER:
+    if not OWNER or not m.from_user or m.from_user.id != OWNER:
         return await m.reply_text("⛔ Comando reservado al propietario.")
-    media=m.reply_to_message
+    media = m.reply_to_message
     if not media or not (media.photo or media.animation or media.video):
-        return await m.reply_text("Responde directamente a una foto, GIF o vídeo con /setwelcome.")
+        return await m.reply_text(
+            "Responde directamente a una foto, GIF o vídeo con /setwelcome."
+        )
     try:
         for old_file in WELCOME_DIR.glob("welcome*"):
             old_file.unlink(missing_ok=True)
-        saved=await bot.download_media(media,file_name=str(WELCOME_DIR / "welcome"))
+        saved = await bot.download_media(media, file_name=str(WELCOME_DIR / "welcome"))
         if not saved:
             return await m.reply_text("❌ No pude guardar el archivo de bienvenida.")
-        welcome=saved
+        welcome = saved
         await m.reply_text("✅ Bienvenida configurada. Se mostrará al usar /start.")
     except Exception:
         log.exception("No se pudo guardar la bienvenida")
         await m.reply_text("❌ Ocurrió un error al guardar la bienvenida.")
 
+
 @bot.on_message(filters.command("clearwelcome"))
-async def clearwelcome(_,m):
+async def clearwelcome(_, m):
     global welcome
-    if not OWNER or not m.from_user or m.from_user.id!=OWNER:
+    if not OWNER or not m.from_user or m.from_user.id != OWNER:
         return await m.reply_text("⛔ Comando reservado al propietario.")
     for old_file in WELCOME_DIR.glob("welcome*"):
         old_file.unlink(missing_ok=True)
-    welcome=None
+    welcome = None
     await m.reply_text("✅ Bienvenida eliminada.")
 
-@bot.on_message(filters.text & ~filters.command(["start","help","id","setwelcome","clearwelcome"]))
-async def download(_,m):
-    raw=(m.text or "").strip(); match=URL_RE.search(raw)
-    if not match: return
-    url=match.group(0).rstrip(".,);]}>"); password=raw.split("|",1)[1].strip() if "|" in raw else None
-    uid=m.from_user.id if m.from_user else m.chat.id
-    lock=locks.setdefault(uid,asyncio.Lock())
-    if lock.locked(): return await m.reply_text("⏳ Ya tienes una descarga en curso.")
+
+@bot.on_message(
+    filters.text & ~filters.command(["start", "help", "id", "setwelcome", "clearwelcome"])
+)
+async def download(_, m):
+    raw = (m.text or "").strip()
+    match = URL_RE.search(raw)
+    if not match:
+        return
+    url = match.group(0).rstrip(".,);]}>")
+    password = raw.split("|", 1)[1].strip() if "|" in raw else None
+    uid = m.from_user.id if m.from_user else m.chat.id
+    lock = locks.setdefault(uid, asyncio.Lock())
+    if lock.locked():
+        return await m.reply_text("⏳ Ya tienes una descarga en curso.")
+
     async with lock:
-        status=await m.reply_text("🔎 Preparando descarga…"); folder=tempfile.mkdtemp(prefix="universalbot_"); loop=asyncio.get_running_loop()
+        status = None
+        folder = tempfile.mkdtemp(prefix="universalbot_")
+        loop = asyncio.get_running_loop()
         try:
-            def progress(done,total): update_progress(loop,status,done,total)
+            status = await m.reply_text("🔎 Preparando descarga…")
+
+            def progress(done, total):
+                update_progress(loop, status, done, total)
+
             await status.edit_text("⬇️ Descargando archivo…")
-            path=await asyncio.to_thread(http_download,url,folder,progress)
+            path = await asyncio.to_thread(http_download, url, folder, progress)
             guard(path.stat().st_size)
-            if path.suffix.lower() in (".zip",".rar"):
+
+            if path.suffix.lower() in (".zip", ".rar"):
                 await status.edit_text("📦 Extrayendo archivo…")
-                items=await asyncio.to_thread(extract_archive,path,folder,password)
-                if not items: await status.edit_text("El comprimido no contiene archivos.")
+                items = await asyncio.to_thread(extract_archive, path, folder, password)
+                if not items:
+                    await status.edit_text("El comprimido no contiene archivos.")
                 else:
-                    await status.edit_text(f"✅ Extracción lista: {len(items)} archivo(s). Enviando…")
+                    await status.edit_text(
+                        f"✅ Extracción lista: {len(items)} archivo(s). Enviando…"
+                    )
                     for item in items:
-                        if item.stat().st_size<=LIMIT: await send_file(m,item,status)
+                        if item.stat().st_size <= LIMIT:
+                            await send_file(m, item, status)
             else:
-                await status.edit_text("✅ Descarga lista. Enviando…"); await send_file(m,path,status)
+                await status.edit_text("✅ Descarga lista. Enviando…")
+                await send_file(m, path, status)
+
             await status.delete()
         except Exception as e:
-            log.exception("Fallo de descarga o envío para %s",uid)
-            detail=str(e) or e.__class__.__name__
-            try:
-                await status.edit_text("❌ No se pudo completar la descarga/envío.\\n"+html.escape(detail[:1200]))
-            except Exception:
-                log.exception("No se pudo mostrar el error al usuario")
+            log.exception("Fallo de descarga o envío para %s", uid)
+            detail = str(e) or e.__class__.__name__
+            if status is not None:
+                try:
+                    await status.edit_text(
+                        "❌ No se pudo completar la descarga/envío.\n"
+                        + html.escape(detail[:1200])
+                    )
+                except Exception:
+                    log.exception("No se pudo mostrar el error al usuario")
+            else:
+                try:
+                    await m.reply_text(
+                        "❌ No se pudo iniciar la descarga.\n"
+                        + html.escape(detail[:1200])
+                    )
+                except Exception:
+                    log.exception("No se pudo enviar el error al usuario")
         finally:
-            shutil.rmtree(folder,ignore_errors=True)
-            with progress_lock: progress_times.pop((status.chat.id,status.id),None)
+            shutil.rmtree(folder, ignore_errors=True)
+            if status is not None:
+                with progress_lock:
+                    progress_times.pop((status.chat.id, status.id), None)
+
 
 async def health_server():
-    async def health(_): return web.Response(text="Universalbot is running")
-    application=web.Application(); application.router.add_get("/",health)
-    runner=web.AppRunner(application); await runner.setup()
-    await web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","10000"))).start()
+    async def health(_):
+        return web.Response(text="Universalbot is running")
+
+    application = web.Application()
+    application.router.add_get("/", health)
+    runner = web.AppRunner(application)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()
     return runner
 
+
 async def main():
-    runner=None
-    bot_started=False
+    runner = None
+    bot_started = False
     try:
         # Iniciar Telegram antes del servidor HTTP: si Telegram falla al arrancar,
         # no dejamos un servidor aiohttp abierto ni intentamos detener un cliente apagado.
         await bot.start()
-        bot_started=True
-        runner=await health_server()
-        await bot.set_bot_commands([
-            BotCommand("start", "Iniciar el bot"),
-            BotCommand("help", "Ver ayuda y funciones"),
-            BotCommand("id", "Mostrar tu ID de Telegram"),
-            BotCommand("setwelcome", "Configurar bienvenida (solo propietario)"),
-            BotCommand("clearwelcome", "Eliminar bienvenida (solo propietario)")
-        ])
-        log.info("Universalbot iniciado. OWNER_ID=%s", OWNER if OWNER else "NO CONFIGURADO")
+        bot_started = True
+        runner = await health_server()
+        await bot.set_bot_commands(
+            [
+                BotCommand("start", "Iniciar el bot"),
+                BotCommand("help", "Ver ayuda y funciones"),
+                BotCommand("id", "Mostrar tu ID de Telegram"),
+                BotCommand("setwelcome", "Configurar bienvenida (solo propietario)"),
+                BotCommand("clearwelcome", "Eliminar bienvenida (solo propietario)"),
+            ]
+        )
+        log.info(
+            "Universalbot iniciado. OWNER_ID=%s",
+            OWNER if OWNER else "NO CONFIGURADO",
+        )
         await idle()
     finally:
         # Limpieza independiente: un error al cerrar Telegram no debe impedir
@@ -305,9 +488,6 @@ async def main():
             except Exception:
                 log.exception("Error al cerrar el servidor HTTP")
 
-if __name__=="__main__":
-    loop=asyncio.get_event_loop()
-    try:
-        loop.run_until_complete(main())
-    finally:
-        loop.close()
+
+if __name__ == "__main__":
+    asyncio.run(main())
