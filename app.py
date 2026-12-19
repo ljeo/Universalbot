@@ -1,4 +1,7 @@
 import asyncio, html, logging, mimetypes, os, re, shutil, tempfile, threading, time, zipfile
+
+# Pyrogram 2.0 expects a current event loop during import (Python 3.14 no longer creates one automatically).
+asyncio.set_event_loop(asyncio.new_event_loop())
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import aiohttp, requests, rarfile
@@ -239,4 +242,9 @@ async def main():
     finally:
         await bot.stop(); await runner.cleanup()
 
-if __name__=="__main__": asyncio.run(main())
+if __name__=="__main__":
+    loop=asyncio.get_event_loop()
+    try:
+        loop.run_until_complete(main())
+    finally:
+        loop.close()
