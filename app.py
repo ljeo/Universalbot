@@ -57,26 +57,6 @@ def update_progress(loop,msg,done,total):
     except Exception:
         log.debug("No se pudo programar la actualización del progreso",exc_info=True)
 
-def resolve_mediafire(url, session):
-    parsed=urlparse(url)
-    host=(parsed.hostname or "").lower()
-    if not (host=="mediafire.com" or host.endswith(".mediafire.com")):
-        return url
-    if host.startswith("download"):
-        return url
-    match=re.search(r"/(?:file|file_premium)/([A-Za-z0-9]+)",parsed.path)
-    if not match:
-        raise RuntimeError("Enlace de MediaFire no válido o no compatible.")
-    file_id=match.group(1)
-    page=session.get(f"https://www.mediafire.com/file/{file_id}/",timeout=(20,40))
-    page.raise_for_status()
-    soup=BeautifulSoup(page.text,"html.parser")
-    button=soup.select_one("#downloadButton")
-    if not button or not button.get("href"):
-        raise RuntimeError("MediaFire no ofrece un enlace público. Puede requerir Premium, contraseña o permisos.")
-    return button["href"]
-
-
 def resolve_drive(url, session):
     host=(urlparse(url).hostname or "").lower()
     if host not in ("drive.google.com","docs.google.com"):
@@ -109,7 +89,7 @@ def resolve_drive(url, session):
 
 def http_download(url,folder,progress):
     session=requests.Session()
-    session.headers.update({"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    session.headers["User-Agent"]="Mozilla/5.0 Universalbot/1.0"
     parsed=urlparse(url)
     if parsed.scheme not in ("http","https"):
         raise ValueError("Enlace HTTP/HTTPS no válido.")
@@ -117,7 +97,14 @@ def http_download(url,folder,progress):
     response=None
     try:
         if "mediafire.com" in host:
-            url=resolve_mediafire(url,session)
+            # Recupera el método original que funcionaba antes del cambio:
+            # solicita la URL recibida directamente, sin reconstruirla por ID.
+            page=session.get(url,timeout=30)
+            page.raise_for_status()
+            button=BeautifulSoup(page.text,"html.parser").select_one("#downloadButton")
+            if not button or not button.get("href"):
+                raise RuntimeError("No encontré enlace público de descarga en MediaFire.")
+            url=button["href"]
         if "drive.google.com" in host or "docs.google.com" in host:
             response=resolve_drive(url,session)
         else:
