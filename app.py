@@ -4,7 +4,7 @@ import asyncio, html, logging, mimetypes, os, re, shutil, subprocess, tempfile, 
 asyncio.set_event_loop(asyncio.new_event_loop())
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-import aiohttp, requests, rarfile
+import aiohttp, requests, rarfile, user_agent
 from aiohttp import web
 from bs4 import BeautifulSoup
 from pyrogram import Client, filters, idle
@@ -89,7 +89,7 @@ def resolve_drive(url, session):
 
 def http_download(url,folder,progress):
     session=requests.Session()
-    session.headers["User-Agent"]="Mozilla/5.0 Universalbot/1.0"
+    session.headers["User-Agent"]=user_agent.generate_user_agent()
     parsed=urlparse(url)
     if parsed.scheme not in ("http","https"):
         raise ValueError("Enlace HTTP/HTTPS no válido.")
@@ -97,13 +97,22 @@ def http_download(url,folder,progress):
     response=None
     try:
         if "mediafire.com" in host:
-            # Recupera el método original que funcionaba antes del cambio:
-            # solicita la URL recibida directamente, sin reconstruirla por ID.
-            page=session.get(url,timeout=30)
+            # Método del módulo pydownloader/mediafire.py de Pyro.DL:
+            # reconstruye la página canónica por ID, evitando el redirect
+            # de enlaces compartidos hacia /file?action=check.
+            mediafire_parts=[part for part in parsed.path.split("/") if part]
+            file_match=re.search(r"/file/([^/?#]+)",parsed.path)
+            if file_match:
+                file_id=file_match.group(1)
+            elif host.startswith("download") and len(mediafire_parts)>=2:
+                file_id=mediafire_parts[1]
+            else:
+                raise RuntimeError("No pude identificar el ID del archivo de MediaFire.")
+            page=session.get(f"https://www.mediafire.com/file/{file_id}/",timeout=(20,40))
             page.raise_for_status()
             button=BeautifulSoup(page.text,"html.parser").select_one("#downloadButton")
             if not button or not button.get("href"):
-                raise RuntimeError("No encontré enlace público de descarga en MediaFire.")
+                raise RuntimeError("MediaFire no mostró un enlace público de descarga para ese archivo.")
             url=button["href"]
         if "drive.google.com" in host or "docs.google.com" in host:
             response=resolve_drive(url,session)
