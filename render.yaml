@@ -15,5 +15,7 @@ services:
         sync: false
       - key: MAX_FILE_SIZE_MB
         value: "4096"
-      - key: MAX_PARTS
-        value: "20"
+      - key: DOWNLOAD_TIMEOUT_SECONDS
+        value: "7200"
+      - key: SEND_TIMEOUT_SECONDS
+        value: "1800"
