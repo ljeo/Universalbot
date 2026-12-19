@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -16,7 +17,7 @@ async def try_manual_verification(message, page_url, status):
     if not PORTAL_URL or not PORTAL_SECRET:
         return None
     host = (urlsplit(page_url).hostname or "").lower()
-    if not any(host.startswith(prefix) for prefix in ALLOWED_HOSTS):
+    if not re.fullmatch(r"(?:www\\.)?(?:animeflv|jkanime)\\.[a-z]{2,}", host):
         return None
 
     timeout = aiohttp.ClientTimeout(total=20)
