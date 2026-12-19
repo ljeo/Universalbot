@@ -17,7 +17,7 @@ Comandos: `/start`, `/ayuda`, `/cancelar`.
 - Está pensado para contenido accesible públicamente y que tengas derecho a descargar.
 - No evita DRM, suscripciones, inicios de sesión ni otros controles de acceso.
 - FFmpeg se instala en Render para combinar audio y vídeo cuando hace falta.
-- El tamaño máximo predeterminado es 4096 MB por vídeo, pero los límites de Telegram, el almacenamiento efímero y los recursos del plan de Render pueden ser inferiores en la práctica.
+- El tamaño máximo predeterminado es 1900 MB por vídeo, pero los límites de Telegram, el almacenamiento efímero y los recursos del plan gratuito de Render pueden ser insuficientes incluso para vídeos de 1 GB. Para archivos grandes puede hacer falta un plan con más disco y memoria.
 - En Render Free el disco es efímero; los archivos temporales se borran al terminar y también pueden perderse al reiniciar.
 - Una descarga a gran tamaño puede agotar el espacio o el tiempo disponible en el servicio gratuito.
 
@@ -31,9 +31,8 @@ Variables obligatorias:
 - `API_HASH`: API Hash de Telegram.
 
 Variables opcionales:
-- `MAX_FILE_SIZE_MB`: límite por vídeo en MB (4096 por defecto).
-- `DOWNLOAD_TIMEOUT_SECONDS`: tiempo máximo de descarga (7200 por defecto).
-- `SEND_TIMEOUT_SECONDS`: tiempo máximo de envío (1800 por defecto).
+- `MAX_FILE_SIZE_MB`: límite por vídeo en MB (1900 por defecto).
+- - `SEND_TIMEOUT_SECONDS`: tiempo máximo de envío (1800 por defecto).
 - `PORT`: puerto del health check (Render lo proporciona automáticamente).
 
 No publiques tokens ni cookies en el repositorio o en el chat.
