@@ -17,7 +17,8 @@ Comandos: `/start`, `/ayuda`, `/cancelar`.
 - Los enlaces de YouTube y Crunchyroll se rechazan expresamente; no forman parte de este bot.
 - No se integran extractores de sitios que requieran eludir DRM, suscripciones, inicios de sesión, CAPTCHA o controles de acceso.
 - La compatibilidad de cada página depende de los extractores disponibles en yt-dlp y puede cambiar. Consulta [la lista oficial de extractores](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
-- No se requiere una API key externa para el enrutamiento básico ni para yt-dlp. Solo se necesitaría una API si una fuente concreta ofreciera una integración oficial que la exigiera.
+- No se requiere una API key externa para el enrutamiento básico ni para yt-dlp. AniWorld-Downloader incluye una API JSON opcional para controlar su propia aplicación; no hace falta para nuestro bot y no la vamos a desplegar.
+- Esta adaptación toma la idea de separar fuentes y métodos de descarga, pero no copia extractores de AniWorld/SerienStream ni de hosters de terceros. Solo se procesarán páginas públicas compatibles cuando tengas permiso para descargar su contenido.
 - FFmpeg prepara/combina audio y vídeo cuando hace falta.
 
 ## Límites
