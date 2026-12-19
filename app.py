@@ -360,9 +360,14 @@ async def health_server():
     return runner
 
 async def main():
-    runner=await health_server()
+    runner=None
+    bot_started=False
     try:
+        # Iniciar Telegram antes del servidor HTTP: si Telegram falla al arrancar,
+        # no dejamos un servidor aiohttp abierto ni intentamos detener un cliente apagado.
         await bot.start()
+        bot_started=True
+        runner=await health_server()
         await bot.set_bot_commands([
             BotCommand("start", "Iniciar el bot"),
             BotCommand("help", "Ver ayuda y funciones"),
@@ -373,7 +378,19 @@ async def main():
         log.info("Universalbot iniciado. OWNER_ID=%s", OWNER if OWNER else "NO CONFIGURADO")
         await idle()
     finally:
-        await bot.stop(); await runner.cleanup()
+        # Limpieza independiente: un error al cerrar Telegram no debe impedir
+        # cerrar aiohttp ni ocultar la causa original del apagado.
+        if bot_started:
+            try:
+                if bot.is_connected:
+                    await bot.stop()
+            except Exception:
+                log.exception("Error al detener el cliente de Telegram")
+        if runner is not None:
+            try:
+                await runner.cleanup()
+            except Exception:
+                log.exception("Error al cerrar el servidor HTTP")
 
 if __name__=="__main__":
     loop=asyncio.get_event_loop()
