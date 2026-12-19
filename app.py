@@ -17,6 +17,7 @@ API_ID=int(os.getenv("API_ID","0") or 0)
 API_HASH=os.getenv("API_HASH","").strip()
 LIMIT_MB=max(1,int(os.getenv("MAX_FILE_SIZE_MB","4096")))
 LIMIT=LIMIT_MB*1024*1024
+SEND_TIMEOUT_SECONDS=max(60,int(os.getenv("SEND_TIMEOUT_SECONDS","1200")))
 EXTRACT_LIMIT=min(LIMIT*2,8*1024**3)
 OWNER=int(os.getenv("OWNER_ID","0") or 0)
 if not OWNER:
@@ -194,11 +195,30 @@ def extract_archive(archive,folder,password):
                 if p.is_file(): output.append(p)
     return output
 
-async def send_file(message,path):
+async def send_file(message,path,status):
     p=Path(path); mime=mimetypes.guess_type(p.name)[0] or ""
-    if mime.startswith("video/") and p.stat().st_size<2*1024**3:
-        await message.reply_video(str(p),caption=html.escape(p.name),supports_streaming=True)
-    else: await message.reply_document(str(p),caption=html.escape(p.name))
+    last_report=0.0
+    async def upload_progress(current,total):
+        nonlocal last_report
+        now=time.monotonic()
+        if now-last_report<8 and current<total:
+            return
+        last_report=now
+        percent=min(100,int(current*100/total)) if total else 0
+        text=f"📤 Enviando a Telegram: {percent}% ({current//1048576}/{(total or 0)//1048576} MB)"
+        try:
+            await status.edit_text(text)
+        except Exception:
+            log.debug("No se pudo actualizar el progreso de envío",exc_info=True)
+    async def send():
+        if mime.startswith("video/") and p.stat().st_size<2*1024**3:
+            return await message.reply_video(str(p),caption=html.escape(p.name),supports_streaming=True,
+                                             progress=upload_progress)
+        return await message.reply_document(str(p),caption=html.escape(p.name),progress=upload_progress)
+    try:
+        await asyncio.wait_for(send(),timeout=SEND_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(f"Telegram tardó demasiado en recibir el archivo. Se canceló el envío tras {SEND_TIMEOUT_SECONDS//60} minutos; inténtalo de nuevo.") from exc
 
 @bot.on_message(filters.command("start"))
 async def start(_,m):
@@ -258,14 +278,17 @@ async def download(_,m):
                 else:
                     await status.edit_text(f"✅ Extracción lista: {len(items)} archivo(s). Enviando…")
                     for item in items:
-                        if item.stat().st_size<=LIMIT: await send_file(m,item)
+                        if item.stat().st_size<=LIMIT: await send_file(m,item,status)
             else:
-                await status.edit_text("✅ Descarga lista. Enviando…"); await send_file(m,path)
+                await status.edit_text("✅ Descarga lista. Enviando…"); await send_file(m,path,status)
             await status.delete()
         except Exception as e:
-            log.exception("Fallo de descarga para %s",uid)
+            log.exception("Fallo de descarga o envío para %s",uid)
             detail=str(e) or e.__class__.__name__
-            await status.edit_text("❌ No se pudo descargar.\\n"+html.escape(detail[:1200]))
+            try:
+                await status.edit_text("❌ No se pudo completar la descarga/envío.\\n"+html.escape(detail[:1200]))
+            except Exception:
+                log.exception("No se pudo mostrar el error al usuario")
         finally:
             shutil.rmtree(folder,ignore_errors=True)
             with progress_lock: progress_times.pop((status.chat.id,status.id),None)
