@@ -38,15 +38,22 @@ def clean_name(value):
 def guard(size):
     if size and size>LIMIT: raise ValueError(f"Archivo mayor al límite configurado ({LIMIT_MB} MB).")
 
+async def _edit_progress_message(msg,text):
+    try:
+        await msg.edit_text(text)
+    except Exception:
+        log.debug("No se pudo actualizar el progreso",exc_info=True)
+
 def update_progress(loop,msg,done,total):
     key=(msg.chat.id,msg.id); now=time.monotonic()
     with progress_lock:
         if now-progress_times.get(key,0)<4: return
         progress_times[key]=now
     text=f"⬇️ Descargando {min(100,int(done*100/total))}% ({done//1048576}/{total//1048576} MB)" if total else f"⬇️ Descargando {done//1048576} MB"
-    fut=asyncio.run_coroutine_threadsafe(msg.edit_text(text),loop)
-    try: fut.result(timeout=3)
-    except Exception: pass
+    try:
+        asyncio.run_coroutine_threadsafe(_edit_progress_message(msg,text),loop)
+    except Exception:
+        log.debug("No se pudo programar la actualización del progreso",exc_info=True)
 
 def http_download(url,folder,progress):
     s=requests.Session(); s.headers["User-Agent"]="Mozilla/5.0 Universalbot/1.0"
