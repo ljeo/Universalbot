@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 DIRECT_VIDEO_EXTENSIONS = {
     ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpeg", ".mpg",
+    ".ogv", ".ts", ".3gp", ".flv", ".wmv", ".m2ts",
 }
 
 BLOCKED_DOMAINS = {
