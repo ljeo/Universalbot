@@ -1,10 +1,11 @@
 # Universalbot
 
-Bot de Telegram para descargar enlaces públicos de MediaFire, Google Drive y enlaces HTTP/HTTPS directos. El descargador usa transferencia por bloques a disco, siguiendo el enfoque de Pyro.DL, sin cargar el archivo completo en memoria. **YouTube no está incluido.**
+Bot de Telegram para descargar enlaces públicos de MediaFire, Google Drive y enlaces HTTP/HTTPS directos. El subsistema de resolución y descarga se ha sustituido por los módulos `pydownloader` portados del repositorio Pyro.DL de Charlie, conservando el flujo MediaFire, Google Drive y HTTP/directo de ese proyecto. **YouTube está eliminado.**
 
 ## Funciones
 
-- Descargas por bloques con progreso.
+- Subsistema `pydownloader` basado en Pyro.DL: `Downloader`, `mediafire`, `googledrive` y utilidades.
+- Descargas por bloques a disco con progreso y límite de tamaño.
 - Enlaces públicos de MediaFire y archivos públicos individuales de Google Drive.
 - Descargas HTTP/HTTPS directas.
 - Extracción segura de ZIP y RAR, incluidos archivos protegidos con contraseña (envía el enlace seguido de `|` y la contraseña).
