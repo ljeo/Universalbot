@@ -3,6 +3,7 @@ import express from "express";
 import puppeteer from "puppeteer";
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "32kb" }));
 
 const PORT = Number(process.env.PORT || 10000);
