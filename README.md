@@ -13,7 +13,9 @@ Comandos: `/start`, `/ayuda`, `/cancelar`.
 
 ## Compatibilidad y límites
 
-- Usa yt-dlp y su lista de extractores; no todas las páginas ni todos los enlaces funcionan.
+- Usa yt-dlp, sus extractores y los componentes EJS para los retos JavaScript de YouTube; no todas las páginas ni todos los enlaces funcionan.
+- El servicio instala Deno como runtime JavaScript para mejorar la extracción de YouTube.
+- YouTube puede bloquear IPs de servidores en la nube. Deno y una versión reciente de yt-dlp no garantizan que YouTube permita la descarga.
 - Está pensado para contenido accesible públicamente y que tengas derecho a descargar.
 - No evita DRM, suscripciones, inicios de sesión ni otros controles de acceso.
 - FFmpeg se instala en Render para combinar audio y vídeo cuando hace falta.
@@ -32,7 +34,17 @@ Variables obligatorias:
 
 Variables opcionales:
 - `MAX_FILE_SIZE_MB`: límite por vídeo en MB (1900 por defecto).
-- - `SEND_TIMEOUT_SECONDS`: tiempo máximo de envío (1800 por defecto).
+- `SEND_TIMEOUT_SECONDS`: tiempo máximo de envío (1800 por defecto).
+- `YOUTUBE_COOKIES_FILE`: ruta opcional al archivo de cookies de YouTube montado como Secret File en Render (por ejemplo, `/etc/secrets/youtube_cookies.txt`). Déjalo sin configurar si no vas a usar cookies.
 - `PORT`: puerto del health check (Render lo proporciona automáticamente).
 
-No publiques tokens ni cookies en el repositorio o en el chat.
+### Cookies opcionales de YouTube en Render
+
+1. Exporta las cookies de YouTube en formato Netscape desde tu propio navegador, solo si decides usar una sesión autenticada.
+2. En Render, abre el servicio `universalbot` y añade el archivo desde **Secret Files**, por ejemplo con el nombre `youtube_cookies.txt`.
+3. Configura la variable `YOUTUBE_COOKIES_FILE` con la ruta exacta que Render muestra para ese archivo, por ejemplo `/etc/secrets/youtube_cookies.txt`.
+4. Guarda los cambios y despliega de nuevo.
+
+Las cookies equivalen a una sesión iniciada: no las compartas, no las subas a GitHub y revoca la sesión si sospechas que se han filtrado. Incluso con cookies, YouTube puede seguir bloqueando la IP de Render. No se recomienda usar una cuenta que contenga información sensible.
+
+No publiques tokens ni cookies en el repositorio, en incidencias ni en el chat.
