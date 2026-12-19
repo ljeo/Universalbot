@@ -1,18 +1,20 @@
 import asyncio
 import html
-import json
+import ipaddress
 import logging
 import os
 import re
 import shutil
-import subprocess
+import socket
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from pyrogram import Client, filters, idle
 from pyrogram.types import BotCommand
+from yt_dlp import YoutubeDL
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -23,324 +25,225 @@ log = logging.getLogger("Universalbot")
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 API_ID = int(os.getenv("API_ID", "0") or 0)
 API_HASH = os.getenv("API_HASH", "").strip()
-MAX_FILE_SIZE_MB = max(1, int(os.getenv("MAX_FILE_SIZE_MB", "4096")))
-MAX_TOTAL_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
-MAX_PARTS = max(2, min(30, int(os.getenv("MAX_PARTS", "20"))))
-SEND_TIMEOUT = max(60, int(os.getenv("SEND_TIMEOUT_SECONDS", "1200")))
-STAGING_TTL = max(600, int(os.getenv("STAGING_TTL_SECONDS", "21600")))
+MAX_FILE_SIZE_MB = max(50, int(os.getenv("MAX_FILE_SIZE_MB", "4096")))
+MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
+DOWNLOAD_TIMEOUT = max(120, int(os.getenv("DOWNLOAD_TIMEOUT_SECONDS", "7200")))
+SEND_TIMEOUT = max(120, int(os.getenv("SEND_TIMEOUT_SECONDS", "1800")))
 
 if not TOKEN or not API_ID or not API_HASH:
     raise RuntimeError("Configura BOT_TOKEN, API_ID y API_HASH.")
 
 bot = Client("universalbot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN)
-sessions = {}
-session_locks = {}
+active_jobs = {}
 
 
-def session_key(message):
+def user_key(message):
     return (message.chat.id, message.from_user.id if message.from_user else message.chat.id)
 
 
-def natural_key(value):
-    return [int(part) if part.isdigit() else part.lower()
-            for part in re.split(r"(\d+)", value)]
-
-
-def video_from_message(message):
-    if message.video:
-        return message.video
-    if message.document and (message.document.mime_type or "").lower().startswith("video/"):
-        return message.document
-    return None
-
-
-async def get_session(key):
-    session = sessions.get(key)
-    if session and time.monotonic() - session["updated"] > STAGING_TTL:
-        shutil.rmtree(session["folder"], ignore_errors=True)
-        sessions.pop(key, None)
-        session = None
-    if session is None:
-        folder = tempfile.mkdtemp(prefix="universalbot_merge_")
-        session = {"folder": folder, "parts": [], "updated": time.monotonic()}
-        sessions[key] = session
-    return session
-
-
-async def send_video(message, path, status):
-    path = Path(path)
-    probe = await asyncio.to_thread(
-        subprocess.run,
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height:format=duration",
-         "-of", "json", str(path)],
-        capture_output=True, text=True, timeout=30,
-    )
-    if probe.returncode:
-        raise RuntimeError("FFprobe no pudo leer el vídeo resultante.")
-    data = json.loads(probe.stdout or "{}")
-    streams = data.get("streams") or []
-    if not streams:
-        raise RuntimeError("El resultado no contiene una pista de vídeo.")
-    width = int(streams[0].get("width") or 0)
-    height = int(streams[0].get("height") or 0)
-    duration = max(1, int(float((data.get("format") or {}).get("duration") or 0)))
-    thumb = path.with_name("merged_thumb.jpg")
-    result = await asyncio.to_thread(
-        subprocess.run,
-        ["ffmpeg", "-y", "-ss", str(min(1, duration - 1)), "-i", str(path),
-         "-frames:v", "1", "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
-         "-q:v", "5", str(thumb)],
-        capture_output=True, timeout=45,
-    )
-    if result.returncode or not thumb.exists() or thumb.stat().st_size > 200 * 1024:
-        thumb.unlink(missing_ok=True)
-        raise RuntimeError("No se pudo crear una miniatura compatible.")
+async def safe_edit(message, text):
     try:
-        async def progress(current, total):
-            if total:
-                try:
-                    await status.edit_text(
-                        f"📤 Enviando vídeo unido: {min(100, int(current * 100 / total))}%"
-                    )
-                except Exception:
-                    pass
+        await message.edit_text(text, disable_web_page_preview=True)
+    except Exception:
+        pass
 
+
+async def validate_url(url):
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Envíame un enlace web que empiece por http:// o https://.")
+    if parsed.username or parsed.password:
+        raise ValueError("No se admiten enlaces que incluyan credenciales.")
+    host = parsed.hostname.rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise ValueError("Ese dominio local no está permitido.")
+    try:
+        addresses = await asyncio.to_thread(
+            socket.getaddrinfo, host, parsed.port or (443 if parsed.scheme == "https" else 80),
+            0, socket.SOCK_STREAM,
+        )
+        for address in addresses:
+            ip = ipaddress.ip_address(address[4][0])
+            if not ip.is_global:
+                raise ValueError("No se permiten direcciones privadas o locales.")
+    except socket.gaierror as exc:
+        raise ValueError("No se pudo encontrar el servidor del enlace.") from exc
+    return url
+
+
+def download_video(url, folder, loop, status):
+    folder = Path(folder)
+    last_update = {"time": 0.0}
+
+    def progress_hook(data):
+        state = data.get("status")
+        now = time.monotonic()
+        if state == "downloading" and now - last_update["time"] >= 4:
+            last_update["time"] = now
+            percent = (data.get("_percent_str") or "").strip()
+            speed = (data.get("_speed_str") or "").strip()
+            eta = (data.get("_eta_str") or "").strip()
+            text = f"⬇️ Descargando: {percent}"
+            if speed:
+                text += f"\n🚀 Velocidad: {speed}"
+            if eta:
+                text += f"\n⏱️ Tiempo restante estimado: {eta}"
+            asyncio.run_coroutine_threadsafe(safe_edit(status, text), loop)
+        elif state == "finished":
+            asyncio.run_coroutine_threadsafe(
+                safe_edit(status, "🛠️ Descarga terminada. Preparando el vídeo…"), loop
+            )
+
+    def size_filter(info, *, incomplete=False):
+        size = info.get("filesize") or info.get("filesize_approx")
+        if size and size > MAX_FILE_SIZE:
+            return f"El vídeo supera el límite de {MAX_FILE_SIZE_MB} MB."
+        return None
+
+    options = {
+        "format": "bv*+ba/b",
+        "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
+        "noplaylist": True,
+        "merge_output_format": "mp4",
+        "windowsfilenames": True,
+        "restrictfilenames": False,
+        "no_warnings": True,
+        "quiet": True,
+        "progress_hooks": [progress_hook],
+        "match_filter": size_filter,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "overwrites": False,
+    }
+    with YoutubeDL(options) as ydl:
+        code = ydl.download([url])
+    if code:
+        raise RuntimeError("El descargador no pudo completar el enlace.")
+    candidates = [
+        item for item in folder.iterdir()
+        if item.is_file() and item.suffix.lower() not in {".part", ".ytdl", ".json"}
+        and item.stat().st_size > 0
+    ]
+    if not candidates:
+        raise RuntimeError("La página no entregó ningún archivo de vídeo compatible.")
+    result = max(candidates, key=lambda item: item.stat().st_size)
+    if result.stat().st_size > MAX_FILE_SIZE:
+        raise RuntimeError(f"El vídeo final supera el límite de {MAX_FILE_SIZE_MB} MB.")
+    return result
+
+
+async def run_download(message, url, status):
+    key = user_key(message)
+    folder = tempfile.mkdtemp(prefix="universalbot_anime_")
+    try:
+        await safe_edit(status, "🔎 Revisando el enlace y buscando el vídeo…")
+        await validate_url(url)
+        loop = asyncio.get_running_loop()
+        video = await asyncio.wait_for(
+            asyncio.to_thread(download_video, url, folder, loop, status),
+            timeout=DOWNLOAD_TIMEOUT,
+        )
+        await safe_edit(status, "✅ Descarga terminada. Enviando el vídeo a Telegram…")
         await asyncio.wait_for(
             message.reply_video(
-                str(path), caption="🎬 Vídeo unido correctamente",
-                duration=duration, width=width, height=height,
-                thumb=str(thumb), supports_streaming=True, progress=progress,
+                str(video),
+                caption=f"🎬 {html.escape(video.stem[:900])}",
+                supports_streaming=True,
             ),
             timeout=SEND_TIMEOUT,
         )
-    except asyncio.TimeoutError as exc:
-        raise TimeoutError("Telegram tardó demasiado en recibir el vídeo.") from exc
+        await safe_edit(status, "✅ Vídeo enviado correctamente.")
+    except asyncio.TimeoutError:
+        await safe_edit(status, "⌛ Se agotó el tiempo de espera. Prueba con otro enlace o una calidad menor.")
+    except Exception as exc:
+        log.exception("Error descargando enlace para %s", key)
+        detail = str(exc).strip() or "Error desconocido."
+        await safe_edit(status, "❌ No se pudo descargar ese enlace.\n" + html.escape(detail[:1200]))
     finally:
-        thumb.unlink(missing_ok=True)
-
-
-def merge_parts(parts, folder):
-    folder = Path(folder)
-    ordered = sorted(parts, key=lambda item: natural_key(item["name"]))
-    listing = folder / "concat_list.txt"
-    output = folder / "video_unido.mp4"
-    lines = []
-    for item in ordered:
-        # Los nombres locales son generados por el bot, no por el usuario.
-        local = Path(item["path"]).resolve()
-        escaped = str(local).replace("'", "'\\''")
-        lines.append(f"file '{escaped}'")
-    listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    command = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "concat", "-safe", "0", "-i", str(listing),
-        "-c", "copy", "-movflags", "+faststart", str(output),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=7200)
-    if result.returncode or not output.exists() or output.stat().st_size == 0:
-        output.unlink(missing_ok=True)
-        # Si los segmentos tienen pequeñas diferencias de codificación,
-        # se intenta una segunda pasada normalizando vídeo y audio.
-        fallback = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "concat", "-safe", "0", "-i", str(listing),
-            "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-            str(output),
-        ]
-        result = subprocess.run(fallback, capture_output=True, text=True, timeout=14400)
-    if result.returncode or not output.exists() or output.stat().st_size == 0:
-        detail = (result.stderr or "FFmpeg no pudo unir los segmentos.")[-1200:]
-        raise RuntimeError(detail)
-    return output
+        shutil.rmtree(folder, ignore_errors=True)
+        active_jobs.pop(key, None)
 
 
 @bot.on_message(filters.command("start"))
 async def start(_, message):
     await message.reply_text(
-        "¡Hola! 🎬\n\nEnvíame las partes de un vídeo como archivos de vídeo. "
-        "Cuando termines, escribe /unir y las combinaré en un solo MP4.\n\n"
-        "Usa /estado para ver las partes recibidas o /cancelar para borrarlas."
+        "🍥 **Bot descargador de anime y vídeo**\n\n"
+        "Envíame el enlace de un episodio o vídeo de una página compatible y trataré de descargarlo "
+        "para enviártelo aquí como vídeo.\n\n"
+        "Usa /ayuda para ver cómo funciona."
     )
 
 
-@bot.on_message(filters.command("help"))
+@bot.on_message(filters.command(["ayuda", "help"]))
 async def help_cmd(_, message):
     await message.reply_text(
-        "🎬 **Bot para unir partes de vídeo**\n\n"
-        "1. Envíame todas las partes del mismo vídeo como mensajes de vídeo "
-        "(también acepta documentos con formato de vídeo).\n"
-        "2. Envíalas en el orden correcto o usa nombres como pelicula.part1, "
-        "pelicula.part2, etc.\n"
-        "3. Escribe /unir. El bot las ordenará por nombre y generará un MP4.\n\n"
-        f"Máximo: {MAX_PARTS} partes y {MAX_FILE_SIZE_MB} MB en total.\n"
-        "Comandos: /start, /help, /estado, /unir, /cancelar."
-    )
-
-
-@bot.on_message(filters.command("id"))
-async def id_cmd(_, message):
-    await message.reply_text(
-        f"Tu ID: {message.from_user.id if message.from_user else message.chat.id}"
-    )
-
-
-@bot.on_message(filters.command("estado"))
-async def status_cmd(_, message):
-    key = session_key(message)
-    session = sessions.get(key)
-    if not session or not session["parts"]:
-        return await message.reply_text("Todavía no has enviado partes.")
-    total = sum(item["size"] for item in session["parts"])
-    names = "\n".join(
-        f"{i}. {html.escape(item['name'])}"
-        for i, item in enumerate(sorted(session["parts"], key=lambda x: natural_key(x["name"])), 1)
-    )
-    await message.reply_text(
-        f"📼 Partes recibidas: {len(session['parts'])}/{MAX_PARTS}\n"
-        f"📦 Tamaño total: {total / 1024 / 1024:.1f} MB\n\n{names}"
+        "📥 **Cómo usarlo**\n\n"
+        "1. Copia el enlace de un episodio o vídeo de una página compatible.\n"
+        "2. Pega el enlace aquí en el chat.\n"
+        "3. Espera mientras se descarga y se prepara el archivo.\n"
+        "4. El bot te lo enviará como vídeo.\n\n"
+        f"Límite configurado: {MAX_FILE_SIZE_MB} MB por vídeo.\n\n"
+        "Comandos: /start, /ayuda, /cancelar.\n\n"
+        "⚠️ No todas las páginas son compatibles. No descarga contenido protegido con DRM, "
+        "ni evita inicios de sesión, suscripciones o controles de acceso. Usa enlaces cuyo "
+        "contenido tengas derecho a descargar."
     )
 
 
 @bot.on_message(filters.command("cancelar"))
 async def cancel_cmd(_, message):
-    key = session_key(message)
-    session = sessions.pop(key, None)
-    if session:
-        shutil.rmtree(session["folder"], ignore_errors=True)
-        await message.reply_text("🗑️ Partes temporales eliminadas.")
+    key = user_key(message)
+    task = active_jobs.get(key)
+    if task and not task.done():
+        task.cancel()
+        await message.reply_text("🛑 Se solicitó cancelar la descarga.")
     else:
-        await message.reply_text("No tienes partes guardadas.")
+        await message.reply_text("No tienes ninguna descarga activa.")
 
 
-@bot.on_message(filters.command("unir"))
-async def merge_cmd(_, message):
-    key = session_key(message)
-    lock = session_locks.setdefault(key, asyncio.Lock())
-    if lock.locked():
-        return await message.reply_text("⏳ Ya hay una unión en curso.")
-    async with lock:
-        session = sessions.get(key)
-        if not session or len(session["parts"]) < 2:
-            return await message.reply_text(
-                "Necesito al menos 2 partes. Envíame los vídeos y después escribe /unir."
-            )
-        status = await message.reply_text("🧩 Preparando las partes…")
-        folder = session["folder"]
-        try:
-            await status.edit_text("🎞️ Uniéndolas con FFmpeg…")
-            output = await asyncio.to_thread(merge_parts, session["parts"], folder)
-            if output.stat().st_size > MAX_TOTAL_SIZE:
-                raise ValueError(
-                    f"El vídeo final supera el límite configurado de {MAX_FILE_SIZE_MB} MB."
-                )
-            await status.edit_text("✅ Unión terminada. Enviando el vídeo…")
-            await send_video(message, output, status)
-            await status.edit_text("✅ Vídeo enviado.")
-        except Exception as exc:
-            log.exception("Error al unir vídeos para %s", key)
-            try:
-                await status.edit_text("❌ No se pudo unir el vídeo.\n" + html.escape(str(exc)[:1200]))
-            except Exception:
-                pass
-        finally:
-            sessions.pop(key, None)
-            shutil.rmtree(folder, ignore_errors=True)
-
-
-@bot.on_message(filters.video | filters.document)
-async def receive_part(_, message):
-    media = video_from_message(message)
-    if not media:
+@bot.on_message(filters.text & ~filters.command(["start", "ayuda", "help", "cancelar"]))
+async def link_handler(_, message):
+    text = (message.text or "").strip()
+    match = re.search(r"https?://\S+", text)
+    if not match:
         return
-    key = session_key(message)
-    lock = session_locks.setdefault(key, asyncio.Lock())
-    if lock.locked():
-        return await message.reply_text("⏳ Espera a que termine la operación actual.")
-    async with lock:
-        size = int(media.file_size or 0)
-        if size > MAX_TOTAL_SIZE:
-            return await message.reply_text(
-                f"Este vídeo supera el límite de {MAX_FILE_SIZE_MB} MB."
-            )
-        session = await get_session(key)
-        if len(session["parts"]) >= MAX_PARTS:
-            return await message.reply_text(f"Has alcanzado el máximo de {MAX_PARTS} partes.")
-        current_size = sum(item["size"] for item in session["parts"])
-        if current_size + size > MAX_TOTAL_SIZE:
-            return await message.reply_text(
-                f"El conjunto supera el límite de {MAX_FILE_SIZE_MB} MB."
-            )
-        original_name = getattr(media, "file_name", None) or f"parte_{len(session['parts']) + 1:03d}.mp4"
-        suffix = Path(original_name).suffix.lower()
-        if suffix not in {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mpeg", ".mpg"}:
-            suffix = ".mp4"
-        destination = Path(session["folder"]) / f"segment_{len(session['parts']) + 1:03d}{suffix}"
-        status = await message.reply_text("⬇️ Guardando parte…")
-        try:
-            saved = await bot.download_media(message, file_name=str(destination))
-            if not saved or not Path(saved).exists():
-                raise RuntimeError("Telegram no entregó el archivo descargado.")
-            actual_size = Path(saved).stat().st_size
-            if current_size + actual_size > MAX_TOTAL_SIZE:
-                Path(saved).unlink(missing_ok=True)
-                raise ValueError(f"El conjunto supera el límite de {MAX_FILE_SIZE_MB} MB.")
-            session["parts"].append({
-                "name": original_name,
-                "path": str(Path(saved)),
-                "size": actual_size,
-            })
-            session["updated"] = time.monotonic()
-            await status.edit_text(
-                f"✅ Parte guardada ({len(session['parts'])}/{MAX_PARTS}). "
-                "Envía la siguiente o escribe /unir."
-            )
-        except Exception as exc:
-            log.exception("No se pudo guardar una parte")
-            await status.edit_text("❌ No pude guardar esta parte: " + html.escape(str(exc)[:800]))
+    url = match.group(0).rstrip(").,;]}>")
+    key = user_key(message)
+    current = active_jobs.get(key)
+    if current and not current.done():
+        return await message.reply_text("⏳ Ya tienes una descarga en curso. Espera a que termine o usa /cancelar.")
+    status = await message.reply_text("🔎 Recibí el enlace. Preparando la descarga…")
+    task = asyncio.create_task(run_download(message, url, status))
+    active_jobs[key] = task
 
 
-async def health_server():
-    async def health(_):
-        return web.Response(text="Universalbot merge service is running")
+async def health(_):
+    return web.json_response({"status": "ok", "service": "Universalbot anime downloader"})
+
+
+async def main():
+    await bot.start()
+    await bot.set_bot_commands([
+        BotCommand("start", "Iniciar el bot"),
+        BotCommand("ayuda", "Cómo descargar"),
+        BotCommand("cancelar", "Cancelar la descarga"),
+    ])
     app = web.Application()
     app.router.add_get("/", health)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()
-    return runner
-
-
-async def main():
-    runner = None
-    started = False
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
+    await site.start()
+    log.info("Universalbot anime downloader iniciado.")
     try:
-        await bot.start()
-        started = True
-        runner = await health_server()
-        await bot.set_bot_commands([
-            BotCommand("start", "Iniciar el bot"),
-            BotCommand("help", "Cómo unir vídeos"),
-            BotCommand("estado", "Ver partes recibidas"),
-            BotCommand("unir", "Unir las partes en un vídeo"),
-            BotCommand("cancelar", "Borrar las partes recibidas"),
-            BotCommand("id", "Mostrar tu ID de Telegram"),
-        ])
-        log.info("Universalbot de unión de vídeos iniciado")
         await idle()
     finally:
-        if started and bot.is_connected:
-            await bot.stop()
-        if runner:
-            await runner.cleanup()
+        for task in list(active_jobs.values()):
+            task.cancel()
+        await bot.stop()
+        await runner.cleanup()
 
 
 if __name__ == "__main__":
-    loop = asyncio.get_event_loop()
-    try:
-        loop.run_until_complete(main())
-    finally:
-        loop.close()
+    asyncio.run(main())
