@@ -1,15 +1,15 @@
 # Universalbot
 
-Bot de Telegram para descargar enlaces públicos de YouTube, MediaFire, Google Drive y enlaces HTTP/HTTPS directos. También extrae archivos ZIP/RAR de forma segura.
+Bot de Telegram para descargar enlaces públicos de MediaFire, Google Drive y enlaces HTTP/HTTPS directos. El descargador usa transferencia por bloques a disco, siguiendo el enfoque de Pyro.DL, sin cargar el archivo completo en memoria. **YouTube no está incluido.**
 
 ## Funciones
 
-- Descargas con cola independiente por usuario y mensajes de progreso.
-- YouTube mediante yt-dlp; admite configuración opcional de cookies de Netscape mediante la variable privada `YOUTUBE_COOKIES`.
-- Enlaces públicos de MediaFire y archivos públicos de Google Drive.
+- Descargas por bloques con progreso.
+- Enlaces públicos de MediaFire y archivos públicos individuales de Google Drive.
 - Descargas HTTP/HTTPS directas.
-- Extracción segura de ZIP y RAR, incluyendo archivos protegidos con contraseña (envía el enlace seguido de `|` y la contraseña).
+- Extracción segura de ZIP y RAR, incluidos archivos protegidos con contraseña (envía el enlace seguido de `|` y la contraseña).
 - Vídeos enviados como vídeo cuando Telegram y el tamaño lo permiten; otros archivos como documentos.
+- Cola independiente por usuario.
 - `/start`, `/help`, `/id`, `/setwelcome` y `/clearwelcome`.
 - Cualquier usuario puede descargar. Solo el propietario puede cambiar el mensaje multimedia de bienvenida.
 
@@ -18,7 +18,7 @@ Bot de Telegram para descargar enlaces públicos de YouTube, MediaFire, Google D
 1. Crea un servicio **Web Service** desde este repositorio.
 2. Render detectará `render.yaml`; el comando de inicio es `python app.py`.
 3. Configura `BOT_TOKEN`, `API_ID` y `API_HASH`.
-4. Opcional: `OWNER_ID`, `MAX_FILE_SIZE_MB` y `YOUTUBE_COOKIES`.
+4. Opcional: `OWNER_ID`, `ALLOWED_USERS` y `MAX_FILE_SIZE_MB`.
 5. Despliega y comprueba la ruta raíz `/`.
 
 Render Free puede suspender servicios inactivos y tiene almacenamiento efímero. Los archivos temporales se eliminan al terminar cada tarea. Los límites de Telegram, el espacio y la memoria del plan pueden impedir archivos grandes.
@@ -33,9 +33,8 @@ Render Free puede suspender servicios inactivos y tiene almacenamiento efímero.
 | `OWNER_ID` | No | ID del propietario; si se omite, se usa el primer ID de `ALLOWED_USERS` |
 | `ALLOWED_USERS` | No | Compatibilidad; no restringe las descargas |
 | `MAX_FILE_SIZE_MB` | No | Máximo de descarga (por defecto 4096 MB) |
-| `YOUTUBE_COOKIES` | No | Contenido de un archivo Netscape cookies.txt; configúralo solo como variable privada |
 
-No compartas tokens ni cookies en chats o repositorios.
+No compartas tokens en chats o repositorios.
 
 ## Uso
 
@@ -46,3 +45,7 @@ https://ejemplo.com/archivo.rar | mi_contraseña
 ```
 
 El soporte depende de que el enlace sea público y de las restricciones del proveedor. No se admiten carpetas privadas de Drive ni enlaces que requieran iniciar sesión.
+
+## Atribución
+
+El enfoque del descargador se adaptó tomando como referencia [Pyro.DL](https://github.com/charlie6991/Pyro.DL), de Jean Diaz, publicado bajo licencia MIT. Consulta `THIRD_PARTY_NOTICES.md`.
