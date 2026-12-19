@@ -9,7 +9,6 @@ from aiohttp import web
 from bs4 import BeautifulSoup
 from pyrogram import Client, filters, idle
 from pyrogram.types import Message
-from yt_dlp import YoutubeDL
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("Universalbot")
@@ -55,62 +54,106 @@ def update_progress(loop,msg,done,total):
     except Exception:
         log.debug("No se pudo programar la actualización del progreso",exc_info=True)
 
-def http_download(url,folder,progress):
-    s=requests.Session(); s.headers["User-Agent"]="Mozilla/5.0 Universalbot/1.0"
-    if urlparse(url).scheme not in ("http","https"): raise ValueError("Enlace HTTP/HTTPS no válido.")
-    host=(urlparse(url).hostname or "").lower()
-    if "mediafire.com" in host:
-        page=s.get(url,timeout=30); page.raise_for_status()
-        button=BeautifulSoup(page.text,"html.parser").select_one("#downloadButton")
-        if not button or not button.get("href"): raise RuntimeError("No encontré enlace público de descarga en MediaFire.")
-        url=button["href"]
-    if "drive.google.com" in (urlparse(url).hostname or ""):
-        m=re.search(r"/file/d/([\w-]+)|[?&]id=([\w-]+)",url)
-        if not m: raise RuntimeError("Solo se admiten archivos públicos de Drive, no carpetas.")
-        fid=next(x for x in m.groups() if x)
-        r=s.get("https://drive.usercontent.google.com/download",params={"id":fid,"export":"download"},stream=True,timeout=45); r.raise_for_status()
-        if "text/html" in r.headers.get("Content-Type","").lower():
-            form=BeautifulSoup(r.text,"html.parser").find("form")
-            if not form: raise RuntimeError("Drive requiere permisos o no permitió descargar.")
-            action=form.get("action") or "https://drive.usercontent.google.com/download"
-            params={x.get("name"):x.get("value","") for x in form.select("input[type=hidden][name]")}
-            r.close(); r=s.get(action,params=params,stream=True,timeout=45); r.raise_for_status()
-    else:
-        r=s.get(url,stream=True,allow_redirects=True,timeout=(25,60)); r.raise_for_status()
-    size=int(r.headers.get("Content-Length","0") or 0); guard(size)
-    disp=r.headers.get("Content-Disposition","")
-    m=re.search(r'filename="?([^;"]+)',disp,re.I)
-    filename=clean_name(m.group(1).strip('"') if m else Path(urlparse(r.url).path).name)
-    if not Path(filename).suffix: filename+=mimetypes.guess_extension(r.headers.get("Content-Type","").split(";")[0]) or ".bin"
-    target=Path(folder)/filename; count=0
-    with target.open("wb") as out:
-        for chunk in r.iter_content(256*1024):
-            if chunk:
-                count+=len(chunk); guard(count); out.write(chunk)
-                if progress: progress(count,size)
-    r.close(); return target
+def resolve_mediafire(url, session):
+    parsed=urlparse(url)
+    host=(parsed.hostname or "").lower()
+    if not (host=="mediafire.com" or host.endswith(".mediafire.com")):
+        return url
+    if host.startswith("download"):
+        return url
+    match=re.search(r"/(?:file|file_premium)/([A-Za-z0-9]+)",parsed.path)
+    if not match:
+        raise RuntimeError("Enlace de MediaFire no válido o no compatible.")
+    file_id=match.group(1)
+    page=session.get(f"https://www.mediafire.com/file/{file_id}/",timeout=(20,40))
+    page.raise_for_status()
+    soup=BeautifulSoup(page.text,"html.parser")
+    button=soup.select_one("#downloadButton")
+    if not button or not button.get("href"):
+        raise RuntimeError("MediaFire no ofrece un enlace público. Puede requerir Premium, contraseña o permisos.")
+    return button["href"]
 
-def youtube_download(url,folder,progress):
-    cookies=os.getenv("YOUTUBE_COOKIES","").strip(); cookie_file=None
-    if cookies:
-        cookie_file=Path(folder)/"cookies.txt"; cookie_file.write_text(cookies,encoding="utf-8")
-        try: cookie_file.chmod(0o600)
-        except OSError: pass
-    def hook(d):
-        if d.get("status")=="downloading" and progress: progress(d.get("downloaded_bytes",0),d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-    opts={"outtmpl":str(Path(folder)/"%(title).140B [%(id)s].%(ext)s"),"format":"bestvideo*+bestaudio/best","merge_output_format":"mp4","noplaylist":True,"max_filesize":LIMIT,"quiet":True,"no_warnings":True,"progress_hooks":[hook],"retries":3,"fragment_retries":3,"socket_timeout":30}
-    if cookie_file: opts["cookiefile"]=str(cookie_file)
-    with YoutubeDL(opts) as ydl:
-        info=ydl.extract_info(url,download=True)
-        for item in info.get("requested_downloads") or []:
-            p=item.get("filepath")
-            if p and Path(p).exists(): return Path(p)
-        p=Path(ydl.prepare_filename(info))
-        if p.exists(): return p
-        if p.with_suffix(".mp4").exists(): return p.with_suffix(".mp4")
-        files=[x for x in Path(folder).iterdir() if x.is_file() and x.name!="cookies.txt"]
-        if files: return max(files,key=lambda x:x.stat().st_size)
-    raise RuntimeError("YouTube no generó ningún archivo.")
+
+def resolve_drive(url, session):
+    host=(urlparse(url).hostname or "").lower()
+    if host not in ("drive.google.com","docs.google.com"):
+        return url
+    match=re.search(r"/file/d/([\\w-]+)|/uc\\?.*?[?&]id=([\\w-]+)|[?&]id=([\\w-]+)",url)
+    if not match:
+        raise RuntimeError("Solo se admiten archivos individuales públicos de Google Drive, no carpetas.")
+    file_id=next((x for x in match.groups() if x),None)
+    if not file_id:
+        raise RuntimeError("No pude identificar el archivo de Google Drive.")
+    response=session.get("https://drive.usercontent.google.com/download",
+                         params={"id":file_id,"export":"download"},stream=True,timeout=(25,60))
+    if response.status_code>=400:
+        response.raise_for_status()
+    content_type=response.headers.get("Content-Type","").lower()
+    if "text/html" in content_type:
+        body=response.text
+        soup=BeautifulSoup(body,"html.parser")
+        form=soup.find("form")
+        if not form:
+            response.close()
+            raise RuntimeError("Google Drive requiere permisos o no permitió descargar el archivo.")
+        action=form.get("action") or "https://drive.usercontent.google.com/download"
+        params={x.get("name"):x.get("value","") for x in form.select("input[type=hidden][name]")}
+        response.close()
+        response=session.get(action,params=params,stream=True,timeout=(25,60))
+        response.raise_for_status()
+    return response
+
+
+def http_download(url,folder,progress):
+    session=requests.Session()
+    session.headers.update({"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    parsed=urlparse(url)
+    if parsed.scheme not in ("http","https"):
+        raise ValueError("Enlace HTTP/HTTPS no válido.")
+    host=(parsed.hostname or "").lower()
+    response=None
+    try:
+        if "mediafire.com" in host:
+            url=resolve_mediafire(url,session)
+        if "drive.google.com" in host or "docs.google.com" in host:
+            response=resolve_drive(url,session)
+        else:
+            response=session.get(url,stream=True,allow_redirects=True,timeout=(25,60))
+            response.raise_for_status()
+        size=int(response.headers.get("Content-Length","0") or 0)
+        guard(size)
+        content_type=response.headers.get("Content-Type","").lower()
+        if "text/html" in content_type:
+            raise RuntimeError("El enlace devolvió una página web, no un archivo descargable.")
+        disposition=response.headers.get("Content-Disposition","")
+        filename_match=re.search(r'filename\\*?=(?:UTF-8\\'\\')?["\\']?([^;"\\']+)',disposition,re.I)
+        raw_name=unquote(filename_match.group(1)) if filename_match else Path(urlparse(response.url).path).name
+        filename=clean_name(raw_name or "archivo")
+        if not Path(filename).suffix:
+            filename+=mimetypes.guess_extension(content_type.split(";")[0]) or ".bin"
+        target=Path(folder)/filename
+        downloaded=0
+        last_report=time.monotonic()
+        with target.open("wb") as output:
+            for chunk in response.iter_content(chunk_size=256*1024):
+                if not chunk:
+                    continue
+                downloaded+=len(chunk)
+                guard(downloaded)
+                output.write(chunk)
+                now=time.monotonic()
+                if progress and now-last_report>=1:
+                    progress(downloaded,size)
+                    last_report=now
+        if progress:
+            progress(downloaded,size)
+        if downloaded==0:
+            raise RuntimeError("El servidor no entregó ningún dato.")
+        return target
+    finally:
+        if response is not None:
+            response.close()
+        session.close()
 
 def safe_member(name):
     p=Path(name.replace("\\","/"))
@@ -159,7 +202,7 @@ async def send_file(message,path):
 
 @bot.on_message(filters.command("start"))
 async def start(_,m):
-    greeting="¡Hola! 👋\\nEnvíame un enlace de YouTube, MediaFire, Google Drive o HTTP/HTTPS. Usa /help para más información."
+    greeting="¡Hola! 👋\\nEnvíame un enlace de MediaFire, Google Drive o HTTP/HTTPS. Usa /help para más información."
     if welcome and Path(welcome).exists():
         try:
             if welcome.lower().endswith((".gif",".mp4")): await m.reply_animation(welcome,caption=greeting)
@@ -170,7 +213,7 @@ async def start(_,m):
 
 @bot.on_message(filters.command("help"))
 async def help_cmd(_,m):
-    await m.reply_text("📥 Universalbot\\n\\nEnvía un enlace público de YouTube, MediaFire, Google Drive o HTTP/HTTPS. Extrae ZIP/RAR. Para archivos con contraseña, escribe URL | contraseña.\\n\\nComandos: /start, /help, /id, /setwelcome, /clearwelcome. Descargas abiertas a todos; solo el propietario configura la bienvenida.")
+    await m.reply_text("📥 Universalbot\\n\\nEnvía un enlace público de MediaFire, Google Drive o HTTP/HTTPS. Extrae ZIP/RAR. Para archivos con contraseña, escribe URL | contraseña.\\n\\nComandos: /start, /help, /id, /setwelcome, /clearwelcome. Descargas abiertas a todos; solo el propietario configura la bienvenida.")
 
 @bot.on_message(filters.command("id"))
 async def id_cmd(_,m):
@@ -204,15 +247,9 @@ async def download(_,m):
     async with lock:
         status=await m.reply_text("🔎 Preparando descarga…"); folder=tempfile.mkdtemp(prefix="universalbot_"); loop=asyncio.get_running_loop()
         try:
-            host=(urlparse(url).hostname or "").lower()
-            isyt=any(x in host for x in ("youtube.com","youtu.be","youtube-nocookie.com"))
             def progress(done,total): update_progress(loop,status,done,total)
-            if isyt:
-                await status.edit_text("🎞️ Descargando YouTube…")
-                path=await asyncio.to_thread(youtube_download,url,folder,progress)
-            else:
-                await status.edit_text("⬇️ Descargando archivo…")
-                path=await asyncio.to_thread(http_download,url,folder,progress)
+            await status.edit_text("⬇️ Descargando archivo…")
+            path=await asyncio.to_thread(http_download,url,folder,progress)
             guard(path.stat().st_size)
             if path.suffix.lower() in (".zip",".rar"):
                 await status.edit_text("📦 Extrayendo archivo…")
@@ -228,8 +265,6 @@ async def download(_,m):
         except Exception as e:
             log.exception("Fallo de descarga para %s",uid)
             detail=str(e) or e.__class__.__name__
-            if any(x in detail for x in ("Sign in to confirm","LOGIN_REQUIRED","HTTP Error 403")):
-                detail+="\\nYouTube puede requerir cookies actuales. Configura YOUTUBE_COOKIES como variable privada en Render; no las envíes por chat."
             await status.edit_text("❌ No se pudo descargar.\\n"+html.escape(detail[:1200]))
         finally:
             shutil.rmtree(folder,ignore_errors=True)
