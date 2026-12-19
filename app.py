@@ -21,6 +21,7 @@ from pyrogram.handlers import MessageHandler
 from yt_dlp import YoutubeDL
 from source_router import DIRECT_VIDEO_EXTENSIONS, resolve_source
 from public_extractors import resolve_public_video_url
+from manual_verification import try_manual_verification
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -258,10 +259,18 @@ async def run_download(message, url, status):
             try:
                 video = await asyncio.to_thread(download_video, url, folder, loop, status)
             except Exception as extractor_error:
-                try:
-                    video = await download_direct_video(url, folder, status)
-                except Exception:
-                    raise extractor_error
+                error_text = str(extractor_error).lower()
+                manual_url = None
+                if "403" in error_text or "cloudflare" in error_text or "captcha" in error_text:
+                    manual_url = await try_manual_verification(message, url, status)
+                if manual_url:
+                    await validate_url(manual_url)
+                    video = await download_direct_video(manual_url, folder, status)
+                else:
+                    try:
+                        video = await download_direct_video(url, folder, status)
+                    except Exception:
+                        raise extractor_error
         await safe_edit(status, "🛠️ Preparando miniatura y duración…")
         try:
             thumbnail, duration, width, height = await asyncio.to_thread(
