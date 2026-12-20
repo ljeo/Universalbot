@@ -374,6 +374,22 @@ async def health(_):
     return web.json_response({"status": "ok", "service": "Universalbot anime downloader"})
 
 
+async def keep_service_awake():
+    """Send an external HTTP request periodically so Render Free sees inbound traffic."""
+    url = os.getenv("KEEPALIVE_URL", "https://universalbot-gjlx.onrender.com/").strip()
+    interval = max(300, int(os.getenv("KEEPALIVE_INTERVAL_SECONDS", "600")))
+    timeout = aiohttp.ClientTimeout(total=30)
+    await asyncio.sleep(60)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while True:
+            try:
+                async with session.get(url, allow_redirects=True) as response:
+                    log.info("Keep-alive request to %s returned HTTP %s", url, response.status)
+            except Exception:
+                log.exception("Keep-alive request failed")
+            await asyncio.sleep(interval)
+
+
 async def main():
     global bot
     # Create Pyrogram inside the active asyncio loop to keep its dispatcher
@@ -401,9 +417,12 @@ async def main():
     site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
     await site.start()
     log.info("Universalbot anime downloader iniciado.")
+    keepalive_task = asyncio.create_task(keep_service_awake())
     try:
         await idle()
     finally:
+        keepalive_task.cancel()
+        await asyncio.gather(keepalive_task, return_exceptions=True)
         for task in list(active_jobs.values()):
             task.cancel()
         await bot.stop()
